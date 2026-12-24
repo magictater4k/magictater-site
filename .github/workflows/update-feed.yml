@@ -1,0 +1,32 @@
+# Keeps data/feed.js (latest streams + videos) fresh when the site is hosted on GitHub Pages.
+# Runs every 30 minutes and after each push; commits only when something changed.
+name: Update streams & videos
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["data/feed.js"]
+
+permissions:
+  contents: write
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python tools/update-feed.py
+      - name: Commit if changed
+        run: |
+          if git diff --quiet -- data/feed.js; then echo "No changes"; exit 0; fi
+          git config user.name "feed-bot"
+          git config user.email "feed-bot@users.noreply.github.com"
+          git add data/feed.js
+          git commit -m "Update latest streams and videos"
+          git push

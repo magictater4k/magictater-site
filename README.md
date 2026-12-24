@@ -1,0 +1,93 @@
+# MagicTater: streamer site
+
+Dark, winter-themed, dependency-free site for MagicTater (CS2 & variety, YouTube + Kick).
+Plain HTML + CSS + JavaScript: no build step, no framework, no npm install.
+
+## Run it
+
+**Double-click `start-local.bat`.** It refreshes the list of latest streams and
+videos, starts a small local web server and opens the site (needs Python).
+
+Double-clicking `index.html` also opens it, but YouTube refuses to play embedded
+videos on a page opened from a file (Error 153), so use the .bat file locally,
+or host the site (see Deploy).
+
+## Folder structure
+
+```
+magictater site/
+├── index.html            Page markup + inline SVG icons
+├── start-local.bat       Updates the feed, then opens http://localhost:8000
+├── css/style.css         All styles (palette + fonts are CSS variables at the top)
+├── js/
+│   ├── data.js           ← CONTENT LIVES HERE (links, games, cfg, gear, clips, about)
+│   ├── maps.js           Drawn map scenes for the crosshair preview
+│   └── main.js           Snow, cards + live feed, live checks, cfg parser, tabs, lightbox
+├── data/feed.js          Latest streams + videos (generated, don't edit by hand)
+├── tools/update-feed.py  Rebuilds data/feed.js from YouTube (and Kick)
+├── .github/workflows/    Optional: refreshes data/feed.js every 30 min on GitHub
+├── assets/
+│   ├── logo.png          Logo (transparent)
+│   ├── logo-tile.png     Logo on a dark square (avatars, social profiles)
+│   ├── favicon.png       Browser-tab icon
+│   ├── apple-touch-icon.png
+│   └── maps/             Real CS2 screenshots for the crosshair preview (add your own)
+└── README.md
+```
+
+## Latest streams & videos
+
+The card rows update by themselves:
+
+- **In the browser:** every visit (and every 15 minutes while open) the page reads the
+  channel's public YouTube feeds through rss2json.com (YouTube's feed can't be read by
+  browsers directly), so a new stream or video appears on its own, usually within the hour.
+  Kick past broadcasts are read from Kick's public API the same way.
+- **Views and durations** come from `data/feed.js`, written by `tools/update-feed.py`.
+  A brand-new item shows without them until that file is refreshed, which happens
+  each time `start-local.bat` runs, and every 30 minutes on GitHub Pages thanks to the
+  included workflow. If rss2json is down, the cards from `data/feed.js` are shown.
+
+**Live:** every 2 minutes the page checks Kick and YouTube. While a stream is on, a
+"Live now" player appears under the hero and the nav button turns into LIVE.
+Add `#live` to the URL to preview that look.
+
+## CS2 config
+
+Everything in the config tab is generated from the `cs2.cfg` text in `js/data.js`:
+crosshair preview, console commands, sensitivity (DPI 800 → eDPI), viewmodel, HUD,
+binds and the downloadable `magictater.cfg`. Lines such as `password`, `name`,
+`con_enable` and `cl_clanid` are stripped automatically, but keep private things out
+of that file anyway.
+
+- `crosshairCode`: paste your share code (CS2 › Settings › Crosshair › Share) to show
+  a "Crosshair Code" row with a Copy button.
+- `dpi`, `screenHeight` / `resolutionLabel`, `bindLabels`: see the comments in data.js.
+
+### Map backgrounds
+
+`assets/maps/` holds the Mirage, Dust2 and Ancient screenshots used by the crosshair
+preview (the map list is `cs2.maps` in data.js). To add or replace one, in CS2 (practice
+server is fine) stand at a typical spot and run:
+
+```
+cl_drawhud 0; r_drawviewmodel 0; crosshair 0
+```
+
+Press F12 (Steam screenshot), then save the image (16:9, 1920×1080 JPG is sharpest) as
+`assets/maps/<map>.jpg` and list it in `cs2.maps`. Turn things back on with
+`cl_drawhud 1; r_drawviewmodel 1; crosshair 1`.
+
+## Coming soon sections
+
+`gear` and `clips` in `js/data.js` are empty, so Gear & PC and Highlights show a
+"Coming soon" card. Fill them in (examples are in the comments) and the real content
+appears instead.
+
+## Deploy
+
+Any static host works. Upload the whole folder:
+- **GitHub Pages** (best, the feed updates itself): push to a repo, Settings › Pages ›
+  deploy from branch, and allow Actions to write (Settings › Actions › Workflow permissions).
+- **Netlify**: drag the folder onto app.netlify.com/drop
+- **Vercel**: `npx vercel` in this folder

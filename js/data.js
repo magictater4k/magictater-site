@@ -210,6 +210,11 @@ echo "magictater.cfg loaded, GLHF"
        tags: ["clutch"], game: "CS2" }   (tags: clutch | multikill | moments) */
   clips: [],
 
+  /* ---------- Contact (footer "Copy contact" button) ----------
+     Optional: a public email or Discord name for feedback, e.g. "magictater#0001".
+     Empty = the button is hidden (the "Copy site link" button always shows). */
+  contact: "",
+
   /* ---------- About ---------- */
   about: {
     handle: "@magictateryt",

@@ -72,9 +72,16 @@ official YouTube Data API or Kick API later only means changing that file.
 
 ## Highlights
 
-The Highlights gallery is filled from the channel's YouTube Shorts automatically, with
-Clutches / Multi-kills / Moments filters worked out from each title (see `clips` in
-`js/data.js` to pin your own clips or set tags by hand).
+The Highlights gallery is filled from the channel's YouTube Shorts automatically. Filter
+pills (Clutches, Multi-kills, Funny, Moments) are worked out from each title, and a pill only
+shows when it has clips. Visitors can search, sort (newest, oldest, shortest, longest), copy
+a clip's link, and play clips in the lightbox (Esc closes, ← → switch clips). See `clips`
+in `js/data.js` to pin your own clips or set tags by hand.
+
+## Footer feedback
+
+"Copy site link" is always there. Put a public email or Discord name in `contact` in
+`js/data.js` and a "Copy contact" button appears next to it.
 
 ## Winter mode
 

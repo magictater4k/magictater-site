@@ -361,6 +361,7 @@
   const CLIP_TYPES = [
     { id: 'clutch', label: 'Clutches', one: 'Clutch', test: /\b1v[1-5]\b|clutch/i },
     { id: 'multikill', label: 'Multi-kills', one: 'Multi-kill', test: /\b[2-5]k\b|\bace\b|\bmulti/i },
+    { id: 'funny', label: 'Funny', one: 'Funny', test: /funny|\blol\b|\bxd\b|\bfail|troll|😂|🤣|инээд|хөгжилтэй|шог/i },
     { id: 'moments', label: 'Moments', one: 'Moment', test: null },
   ];
   function clipInfo(c) {
@@ -373,7 +374,9 @@
     if (!tags.length) tags = ['moments'];
     return { ...c, title, game, tags };
   }
-  let clipFilter = 'all';
+  let clipFilter = 'all', clipQuery = '', clipSort = 'new';
+  const fold = v => String(v || '').toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  const clipUrl = c => c.url || (c.id ? `https://www.youtube.com/shorts/${c.id}` : `${YT.url}/shorts`);
   function clipCard(c, i) {
     const type = CLIP_TYPES.find(t => t.id === c.tags[0]);
     const dur = durOf(c);
@@ -385,8 +388,15 @@
         ${thumbHTML(c, { extra: badges, fill: true })}
         <span class="ccard-body"><b>${esc(c.title)}</b><small>${esc(c.game)}${c.published ? ` <time datetime="${esc(c.published)}">${esc(fmtAgo(c.published))}</time>` : ''}</small></span>
       </button>
+      <button class="ccard-share" type="button" data-share="${esc(clipUrl(c))}" aria-label="Copy link to clip: ${esc(c.title)}" title="Copy link">${icon('link')}</button>
     </li>`;
   }
+  const SORTS = {
+    new: (a, b) => String(b.published || '').localeCompare(String(a.published || '')),
+    old: (a, b) => String(a.published || '').localeCompare(String(b.published || '')),
+    short: (a, b) => (Number(a.duration) || 1e9) - (Number(b.duration) || 1e9),
+    long: (a, b) => (Number(b.duration) || 0) - (Number(a.duration) || 0),
+  };
   function renderClips(animate) {
     const grid = $('#clip-grid'), empty = $('#clip-empty'), bar = $('#clip-filters');
     const all = lists.clips;
@@ -396,8 +406,13 @@
       .concat(games.length > 1 ? games.map(g => ({ id: `game:${g}`, label: g, n: all.filter(c => c.game === g).length })) : [])
       .filter(f => f.id === 'all' || f.n);
     if (!filters.some(f => f.id === clipFilter)) clipFilter = 'all';
+    $('#clip-tools').hidden = !all.length;
     bar.innerHTML = all.length ? filters.map(f => `<button type="button" class="chip-btn" data-filter="${esc(f.id)}" aria-pressed="${f.id === clipFilter}">${esc(f.label)}<span class="n">${f.n}</span></button>`).join('') : '';
-    lists.clipsView = all.filter(c => clipFilter === 'all' || c.tags.includes(clipFilter) || `game:${c.game}` === clipFilter);
+    const q = fold(clipQuery.trim());
+    lists.clipsView = all
+      .filter(c => clipFilter === 'all' || c.tags.includes(clipFilter) || `game:${c.game}` === clipFilter)
+      .filter(c => !q || fold(`${c.title} ${c.game} ${c.tags.join(' ')}`).includes(q))
+      .slice().sort(SORTS[clipSort] || SORTS.new);
 
     if (!all.length) {
       grid.innerHTML = pending.clips ? skeletons(6, 'ccard') : '';
@@ -407,16 +422,41 @@
         <a class="btn btn-ghost" href="${esc(`${YT.url}/shorts`)}" ${ext}>${icon('yt')} Shorts on YouTube</a>`;
       return;
     }
-    empty.hidden = true;
     grid.setAttribute('aria-busy', 'false');
     grid.classList.toggle('animate', !!animate && !reduceMotion);
     grid.innerHTML = lists.clipsView.map(clipCard).join('');
+    empty.hidden = lists.clipsView.length > 0;
+    if (!lists.clipsView.length) {
+      empty.innerHTML = `<p><b>No clips match${q ? ` “${esc(clipQuery.trim())}”` : ' this filter'}.</b> Try another word or show all clips.</p>
+        <button class="btn btn-ghost" type="button" data-clip-reset>${icon('redo')} Show all clips</button>`;
+    }
   }
   $('#clip-filters').addEventListener('click', e => {
     const b = e.target.closest('[data-filter]');
     if (!b || b.dataset.filter === clipFilter) return;
     clipFilter = b.dataset.filter;
     renderClips(true);
+  });
+  let clipQTimer;
+  $('#clip-q').addEventListener('input', e => {
+    clearTimeout(clipQTimer);
+    clipQTimer = setTimeout(() => { clipQuery = e.target.value; renderClips(true); }, 140);
+  });
+  $('#clip-sort').addEventListener('change', e => { clipSort = e.target.value; renderClips(true); });
+  $('#clip-empty').addEventListener('click', e => {
+    if (!e.target.closest('[data-clip-reset]')) return;
+    clipFilter = 'all'; clipQuery = ''; $('#clip-q').value = '';
+    renderClips(true);
+  });
+  $('#clip-grid').addEventListener('click', async e => {
+    const b = e.target.closest('[data-share]');
+    if (!b) return;
+    const ok = await copyText(b.dataset.share);
+    toast(ok ? 'Clip link copied' : 'Copy was blocked. Long-press the clip to share it.');
+    if (!ok) return;
+    b.classList.add('ok');
+    b.innerHTML = icon('check');
+    setTimeout(() => { b.classList.remove('ok'); b.innerHTML = icon('link'); }, 1600);
   });
 
   /* =============================================================
@@ -448,7 +488,9 @@
         <a class="btn btn-ghost" href="${esc(on === 'kick' ? KK.url : `${YT.url}/live`)}" ${ext}>${icon(p.icon)} Open on ${esc(p.label)}</a>`;
       thumbBtn.setAttribute('aria-label', 'Watch the live stream');
     } else {
-      label = state === 'checking' ? 'Checking live status' : 'Offline right now';
+      const unknown = live.checked && live.youtube.unknown && live.kick.unknown;
+      label = state === 'checking' ? 'Checking live status' : unknown ? 'Live status unavailable right now' : 'Offline right now';
+      el.dataset.unknown = String(!!unknown);
       if (latest) {
         const p = PLAT[latest.platform] || PLAT.youtube;
         title = latest.title;
@@ -1086,6 +1128,53 @@
     el.style.setProperty('--mx', `${e.clientX - r.left}px`);
     el.style.setProperty('--my', `${e.clientY - r.top}px`);
   }, { passive: true });
+
+  /* ---------- Card reveals: each grid fades its cards in once, the first time it's seen ----------
+     Only transform/opacity animate, so nothing moves the layout. Off with reduced motion. */
+  const REVEAL = ['#stream-grid', '#video-grid', '#clip-grid', '.cfg-trio', '#binds', '.about'];
+  if ('IntersectionObserver' in window && !reduceMotion) {
+    document.documentElement.classList.add('rv-on');
+    const io = new IntersectionObserver(entries => entries.forEach(en => {
+      if (!en.isIntersecting) return;
+      const el = en.target;
+      io.unobserve(el);
+      [...el.children].forEach((c, i) => c.style.setProperty('--ri', Math.min(i, 9)));
+      el.classList.add('revealing');
+      setTimeout(() => { el.classList.add('revealed'); el.classList.remove('revealing'); }, 1200);
+    }), { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
+    REVEAL.forEach(sel => $$(sel).forEach(el => { el.dataset.reveal = ''; io.observe(el); }));
+  }
+
+  /* ---------- Back to top (appears after scrolling a screen and a bit) ---------- */
+  const fab = $('#fab-top');
+  let fabOn = false;
+  const syncFab = () => {
+    const on = window.scrollY > window.innerHeight * 1.2;
+    if (on === fabOn) return;
+    fabOn = on;
+    fab.classList.toggle('show', on);
+    fab.setAttribute('aria-hidden', String(!on));
+    fab.tabIndex = on ? 0 : -1;
+  };
+  window.addEventListener('scroll', () => requestAnimationFrame(syncFab), { passive: true });
+  syncFab();
+
+  /* ---------- Footer: copy site link / contact ---------- */
+  const SITE_URL = S.site || 'https://magictater.site/';
+  const copyBtn = async (btn, text, done) => {
+    const ok = await copyText(text);
+    toast(ok ? done : `Copy was blocked: ${text}`);
+    if (!ok) return;
+    btn.classList.add('ok');
+    setTimeout(() => btn.classList.remove('ok'), 1600);
+  };
+  $('#copy-site').addEventListener('click', e => copyBtn(e.currentTarget, SITE_URL, 'Site link copied'));
+  if (S.contact) {
+    const cc = $('#copy-contact');
+    cc.hidden = false;
+    cc.title = S.contact;
+    cc.addEventListener('click', () => copyBtn(cc, S.contact, 'Contact copied'));
+  }
 
   /* ---------- Start ---------- */
   rebuildLists();

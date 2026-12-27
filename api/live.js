@@ -99,16 +99,14 @@ async function kick() {
 }
 
 module.exports = async (req, res) => {
-  // temporary: ?probe=<channel id> checks another channel, to test against one that is live
-  const probe = ((req.url || '').match(/[?&]probe=(UC[\w-]{22})\b/) || [])[1];
-  const [yt, kk] = await Promise.allSettled([youtube(probe || YT_CHANNEL), kick()]);
+  const [yt, kk] = await Promise.allSettled([youtube(), kick()]);
   const out = {
     checkedAt: new Date().toISOString(),
     youtube: yt.status === 'fulfilled' ? yt.value : { error: String(yt.reason && yt.reason.message || yt.reason) },
     kick: kk.status === 'fulfilled' ? kk.value : { error: String(kk.reason && kk.reason.message || kk.reason) },
   };
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', probe ? 'no-store' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
   res.statusCode = 200;
   res.end(JSON.stringify(out));
 };

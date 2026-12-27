@@ -139,14 +139,62 @@ def kick_vods():
     return items
 
 
+def viewers_from(text):
+    m = re.search(r"([\d.,]+)\s*([KM]?)\s+watching", text or "", re.I)
+    if not m:
+        return None
+    n = float(m.group(1).replace(",", ""))
+    return round(n * {"K": 1e3, "M": 1e6}.get(m.group(2).upper(), 1)) or None
+
+
+def yt_live_browse():
+    """The channel's "Live" tab via YouTube's web API (youtubei). Works from servers such as
+    GitHub's runners, where the /live page comes back without video data."""
+    body = json.dumps({
+        "context": {"client": {"clientName": "WEB", "clientVersion": "2.20241201.00.00", "hl": "en", "gl": "US"}},
+        "browseId": CHANNEL_ID,
+        "params": "EgdzdHJlYW1z8gYECgJ6AA==",
+    }).encode()
+    req = urllib.request.Request("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", data=body, headers={
+        "User-Agent": UA, "Content-Type": "application/json", "Accept-Language": "en-US,en;q=0.9", "Origin": "https://www.youtube.com",
+    })
+    with urllib.request.urlopen(req, timeout=20) as r:
+        text = r.read().decode("utf-8", "replace")
+    items = text.split('"lockupViewModel":{')[1:8]
+    if not items:
+        if '"tabRenderer"' not in text:
+            raise RuntimeError("browse unreadable")
+        return {"live": False}
+    for it in items:
+        if '"badgeStyle":"THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"' not in it:
+            continue
+        vid = re.search(r'"contentId":"([\w-]{11})"', it)
+        if not vid:
+            continue
+        title = re.search(r'"title":\{"content":"((?:[^"\\]|\\.)*)"', it)
+        watching = re.search(r'"content":"([^"]*watching[^"]*)"', it)
+        try:
+            title = json.loads(f'"{title.group(1)}"') if title else "Live on YouTube"
+        except ValueError:
+            title = title.group(1)
+        return {"live": True, "id": vid.group(1), "title": title, "viewers": viewers_from(watching.group(1) if watching else "")}
+    return {"live": False}
+
+
 def yt_live():
+    """Is a stream on now? The Live tab first, then the /live page."""
+    try:
+        return yt_live_browse()
+    except Exception:
+        return yt_live_page()
+
+
+def yt_live_page():
     """What youtube.com/channel/<id>/live shows: the stream that is on now, if any."""
     html = get(f"https://www.youtube.com/channel/{CHANNEL_ID}/live", "text/html")
     m = re.search(r'"videoDetails":\{"videoId":"([\w-]{11})","title":"((?:[^"\\]|\\.)*)"', html)
     if not m:
-        if "ytInitialData" not in html and "canonical" not in html:
-            raise RuntimeError("page not readable")
-        return {"live": False}
+        raise RuntimeError("page has no video data")
     details = html[m.start():m.start() + 6000]
     if '"isLive":true' not in details or '"isUpcoming":true' in details:
         return {"live": False}   # an upcoming stream, or an old one

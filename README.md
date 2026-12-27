@@ -57,8 +57,9 @@ badge, the stream title, viewers and a Watch live button; a "Live now" player ap
 the hero and the nav button turns into Live. When it ends, everything switches back.
 
 Where the status comes from, best first:
-1. `api/live.js`, a Vercel function: it reads YouTube's `/live` page on the server (browsers
-   can't) and is cached for 60 s, so YouTube sees at most one request a minute.
+1. `api/live.js`, a Vercel function: it reads the channel's Live tab from YouTube on the
+   server (browsers can't) and is cached for 60 s, so YouTube sees at most one request a
+   minute.
 2. Kick's public API, read straight from the browser.
 3. The `live` status in `data/feed.js` (written by `tools/update-feed.py`), if it is less
    than 35 minutes old, e.g. when the site runs locally with `start-local.bat`.

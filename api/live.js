@@ -58,6 +58,13 @@ async function kick() {
 }
 
 module.exports = async (req, res) => {
+  if (/[?&]debug=1/.test(req.url || '')) {   // temporary: what does YouTube send this server?
+    const r = await get(`https://www.youtube.com/channel/${YT_CHANNEL}/live`, { Cookie: 'CONSENT=YES+1; SOCS=CAI' });
+    const h = await r.text();
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.end(JSON.stringify({ status: r.status, url: r.url, len: h.length, vd: (h.match(/"videoDetails":\{"videoId":"[^"]*","title":"[^"]{0,40}/) || [''])[0], canonical: (h.match(/<link rel="canonical" href="[^"]*"/) || [''])[0], isLive: (h.match(/"isLive":true/g) || []).length, title: (h.match(/<title>[^<]*/) || [''])[0], consent: /consent\.youtube|before you continue/i.test(h), bot: /confirm you.re not a bot|unusual traffic/i.test(h), region: process.env.VERCEL_REGION || '' }));
+  }
   const [yt, kk] = await Promise.allSettled([youtube(), kick()]);
   const out = {
     checkedAt: new Date().toISOString(),

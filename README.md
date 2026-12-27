@@ -1,6 +1,6 @@
 # MagicTater: streamer site
 
-Dark, winter-themed, dependency-free site for MagicTater (CS2 & variety, YouTube + Kick).
+Dark, dependency-free esports-style site for MagicTater (CS2 & variety, YouTube + Kick).
 Plain HTML + CSS + JavaScript: no build step, no framework, no npm install.
 
 ## Run it
@@ -22,8 +22,10 @@ magictater site/
 ├── js/
 │   ├── data.js           ← CONTENT LIVES HERE (links, games, cfg, gear, clips, about)
 │   ├── maps.js           Drawn map scenes for the crosshair preview
-│   └── main.js           Snow, cards + live feed, live checks, cfg parser, tabs, lightbox
-├── data/feed.js          Latest streams + videos (generated, don't edit by hand)
+│   ├── api.js            YouTube / Kick fetchers (swap in a real API here)
+│   ├── winter.js         Optional winter mode: icy name (loaded only when switched on)
+│   └── main.js           Live banner, cards, highlights, cfg parser, tabs, lightbox
+├── data/feed.js          Latest streams, videos + Shorts (generated, don't edit by hand)
 ├── tools/update-feed.py  Rebuilds data/feed.js from YouTube (and Kick)
 ├── .github/workflows/    Optional: refreshes data/feed.js every 30 min on GitHub
 ├── assets/
@@ -45,12 +47,28 @@ The card rows update by themselves:
   Kick past broadcasts are read from Kick's public API the same way.
 - **Views and durations** come from `data/feed.js`, written by `tools/update-feed.py`.
   A brand-new item shows without them until that file is refreshed, which happens
-  each time `start-local.bat` runs, and every 30 minutes on GitHub Pages thanks to the
+  each time `start-local.bat` runs, and every 30 minutes on GitHub thanks to the
   included workflow. If rss2json is down, the cards from `data/feed.js` are shown.
 
-**Live:** every 2 minutes the page checks Kick and YouTube. While a stream is on, a
-"Live now" player appears under the hero and the nav button turns into LIVE.
-Add `#live` to the URL to preview that look.
+**Live:** every 2 minutes the page checks Kick and YouTube. The status card in the hero
+shows "Offline" with the latest replay, or, while a stream is on, a pulsing Live badge,
+the stream title, viewers (Kick) and a Watch live button; a "Live now" player appears
+under the hero and the nav button turns into Live. Add `#live` to the URL to preview it.
+
+All network calls live in `js/api.js` (`MT_API`). Every function returns the same item
+shape `{ platform, id, title, published, views, duration, url, thumb }`, so moving to the
+official YouTube Data API or Kick API later only means changing that file.
+
+## Highlights
+
+The Highlights gallery is filled from the channel's YouTube Shorts automatically, with
+Clutches / Multi-kills / Moments filters worked out from each title (see `clips` in
+`js/data.js` to pin your own clips or set tags by hand).
+
+## Winter mode
+
+The snowflake button in the bottom-right corner turns on winter mode: snowfall and the
+icy name with the Santa hat. It's off by default and the choice is remembered per visitor.
 
 ## CS2 config
 
@@ -80,14 +98,15 @@ Press F12 (Steam screenshot), then save the image (16:9, 1920×1080 JPG is sharp
 
 ## Coming soon sections
 
-`gear` and `clips` in `js/data.js` are empty, so Gear & PC and Highlights show a
-"Coming soon" card. Fill them in (examples are in the comments) and the real content
-appears instead.
+`gear` in `js/data.js` is empty, so Gear & PC shows a "Coming soon" card. Fill it in
+(examples are in the comments) and the real content appears instead.
 
 ## Deploy
 
 Any static host works. Upload the whole folder:
-- **GitHub Pages** (best, the feed updates itself): push to a repo, Settings › Pages ›
-  deploy from branch, and allow Actions to write (Settings › Actions › Workflow permissions).
+- **Vercel + GitHub** (current setup for magictater.site): every push to `main` deploys.
+  The included workflow refreshes `data/feed.js` every 30 minutes, so run
+  `git pull --rebase` before you push.
+- **GitHub Pages**: push to a repo, Settings › Pages › deploy from branch, and allow
+  Actions to write (Settings › Actions › Workflow permissions).
 - **Netlify**: drag the folder onto app.netlify.com/drop
-- **Vercel**: `npx vercel` in this folder

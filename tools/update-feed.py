@@ -10,9 +10,15 @@ on a schedule when the site is hosted on GitHub Pages.
 
 Sources
   YouTube  public RSS of the channel's auto playlists
-           UULV... = live streams (newest first), UULF... = long videos
+           UULV... = live streams, UULF... = long videos, UUSH... = Shorts
+           (newest first). When YouTube's RSS answers with an error, the
+           same feed is read through rss2json.com instead.
            Durations come from each video's watch page.
   Kick     public channel API (past broadcasts), when Kick lets us in.
+
+Nothing is ever lost on a bad run: a list that can't be fetched keeps its
+previous contents, and views/durations YouTube didn't return this time are
+carried over from the last data/feed.js.
 
 Browsers can't read the YouTube RSS directly (no CORS), which is why this
 runs here and writes a plain .js file the page loads.
@@ -20,6 +26,7 @@ runs here and writes a plain .js file the page loads.
 import json
 import re
 import sys
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -28,6 +35,8 @@ from pathlib import Path
 CHANNEL_ID = "UCYYltfcKlb3UlHMTy_CmNog"   # youtube.com/@magictateryt
 KICK_SLUG = "magictater4k"
 LIMIT = 6                                 # cards per row-set on the site
+CLIP_LIMIT = 12                           # Shorts in the Highlights gallery
+PROXY = "https://api.rss2json.com/v1/api.json?rss_url="
 OUT = Path(__file__).resolve().parent.parent / "data" / "feed.js"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
@@ -49,24 +58,46 @@ def get(url, accept="*/*"):
         return r.read().decode("utf-8", "replace")
 
 
-def yt_playlist(prefix):
+def yt_item(vid, title, published, views=None):
+    return {
+        "platform": "youtube",
+        "id": vid,
+        "title": title.strip(),
+        "published": published,
+        "views": views,
+        "duration": None,
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+    }
+
+
+def yt_playlist(prefix, limit=LIMIT):
     """Entries of one of the channel's auto playlists, newest first."""
-    xml = get(f"https://www.youtube.com/feeds/videos.xml?playlist_id={prefix}{CHANNEL_ID[2:]}")
-    root = ET.fromstring(xml)
+    feed_url = f"https://www.youtube.com/feeds/videos.xml?playlist_id={prefix}{CHANNEL_ID[2:]}"
+    try:
+        root = ET.fromstring(get(feed_url))
+        items = []
+        for e in root.findall("a:entry", NS)[:limit]:
+            stats = e.find("media:group/media:community/media:statistics", NS)
+            items.append(yt_item(
+                e.findtext("yt:videoId", "", NS),
+                e.findtext("a:title", "", NS),
+                e.findtext("a:published", "", NS),
+                int(stats.get("views", 0)) if stats is not None else None,
+            ))
+        return items
+    except Exception as exc:
+        print(f"  youtube rss {prefix}: {exc.__class__.__name__}, trying rss2json")
+    data = json.loads(get(PROXY + urllib.parse.quote(feed_url, safe=""), "application/json"))
+    if data.get("status") != "ok":
+        raise RuntimeError(data.get("message") or "rss2json not ok")
     items = []
-    for e in root.findall("a:entry", NS)[:LIMIT]:
-        vid = e.findtext("yt:videoId", "", NS)
-        stats = e.find("media:group/media:community/media:statistics", NS)
-        items.append({
-            "platform": "youtube",
-            "id": vid,
-            "title": e.findtext("a:title", "", NS).strip(),
-            "published": e.findtext("a:published", "", NS),
-            "views": int(stats.get("views", 0)) if stats is not None else None,
-            "duration": None,
-            "url": f"https://www.youtube.com/watch?v={vid}",
-            "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-        })
+    for it in data.get("items", [])[:limit]:
+        vid = str(it.get("guid", "")).replace("yt:video:", "")
+        if not vid:
+            continue
+        pub = str(it.get("pubDate", ""))
+        items.append(yt_item(vid, str(it.get("title", "")), pub.replace(" ", "T") + "+00:00" if pub else ""))
     return items
 
 
@@ -106,23 +137,56 @@ def kick_vods():
     return items
 
 
+def load_previous():
+    """The current data/feed.js as a dict (empty lists when there is none)."""
+    try:
+        text = OUT.read_text(encoding="utf-8")
+        return json.loads(text[text.index("{"):text.rindex("}") + 1])
+    except Exception:
+        return {}
+
+
+def carry_over(fresh, old):
+    """Keep views/durations from the last run when this run didn't get them."""
+    known = {x.get("id"): x for x in old}
+    for item in fresh:
+        prev = known.get(item["id"]) or {}
+        for key in ("views", "duration"):
+            if item.get(key) is None and prev.get(key) is not None:
+                item[key] = prev[key]
+    return fresh
+
+
 def main():
-    feed = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "streams": [], "videos": []}
-    for key, prefix in (("streams", "UULV"), ("videos", "UULF")):
+    prev = load_previous()
+    feed = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "streams": [], "videos": [], "clips": []}
+    got_any = False
+    for key, prefix, limit in (("streams", "UULV", LIMIT), ("videos", "UULF", LIMIT), ("clips", "UUSH", CLIP_LIMIT)):
+        old = [x for x in prev.get(key, []) if x.get("platform") != "kick"]
         try:
-            feed[key] = yt_playlist(prefix)
-            print(f"  youtube {key}: {len(feed[key])}")
+            fresh = yt_playlist(prefix, limit)
         except Exception as exc:
+            fresh = []
             print(f"  youtube {key}: failed ({exc})")
-    for item in feed["streams"] + feed["videos"]:
-        item["duration"] = yt_duration(item["id"])
+        if fresh:
+            got_any = True
+            feed[key] = carry_over(fresh, old)
+            print(f"  youtube {key}: {len(fresh)}")
+        else:
+            feed[key] = old
+            print(f"  youtube {key}: nothing new, keeping {len(old)} from the last run")
+
+    for item in feed["streams"] + feed["videos"] + feed["clips"]:
+        if not item.get("duration"):
+            item["duration"] = yt_duration(item["id"])
 
     vods = kick_vods()
     if vods:
+        got_any = True
         print(f"  kick vods: {len(vods)}")
         feed["streams"] = sorted(feed["streams"] + vods, key=lambda x: x["published"] or "", reverse=True)[:LIMIT]
 
-    if not feed["streams"] and not feed["videos"]:
+    if not got_any:
         print("Nothing fetched (offline?). Keeping the old data/feed.js.")
         return 1
     OUT.parent.mkdir(parents=True, exist_ok=True)

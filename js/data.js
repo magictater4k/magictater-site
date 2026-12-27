@@ -203,8 +203,11 @@ echo "magictater.cfg loaded, GLHF"
   gear: [],
 
   /* ---------- Highlights ----------
-     Empty = "Coming soon". Add clips with their YouTube video ID, e.g.
-     { title: "1v4 clutch", youtubeId: "OrghdXjeWS8", duration: "0:48", date: "2026-03-13" } */
+     The gallery fills itself from the channel's YouTube Shorts (data/feed.js + live feed).
+     Filters come from the title: "1v3", "clutch" → Clutches; "3k", "ace" → Multi-kills;
+     anything else → Moments. Clips listed here are shown first, e.g.
+     { title: "1v4 clutch", youtubeId: "OrghdXjeWS8", duration: "0:48", date: "2026-03-13",
+       tags: ["clutch"], game: "CS2" }   (tags: clutch | multikill | moments) */
   clips: [],
 
   /* ---------- About ---------- */

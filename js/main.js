@@ -1,14 +1,17 @@
 /* =============================================================
    MagicTater: interactions (plain JS, no dependencies)
-   Content: js/data.js (window.SITE) + data/feed.js (window.FEED,
-   written by tools/update-feed.py). Map art: js/maps.js.
+   Content:  js/data.js (window.SITE)
+   Data:     data/feed.js (window.FEED, written by tools/update-feed.py),
+             refreshed live through js/api.js (window.MT_API)
+   Map art:  js/maps.js · Winter mode: js/winter.js (loaded on demand)
    ============================================================= */
 (() => {
   'use strict';
 
   const S = window.SITE;
   if (!S) { console.error('window.SITE is missing. Is js/data.js loaded before main.js?'); return; }
-  const FEED = window.FEED || { streams: [], videos: [] };
+  const FEED = window.FEED || { streams: [], videos: [], clips: [] };
+  const API = window.MT_API;
 
   /* ---------- Helpers ---------- */
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -21,10 +24,7 @@
   const YT = S.platforms.youtube;
   const KK = S.platforms.kick;
   const PLAT = { youtube: { ...YT, icon: 'yt' }, kick: { ...KK, icon: 'kick' } };
-  const store = {
-    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } },
-  };
+  const store = API ? API.store : { get: () => null, set: () => {} };
 
   /* ---------- Toast ---------- */
   const toastEl = $('#toast');
@@ -65,8 +65,9 @@
     s = Math.round(Number(s) || 0);
     if (!s) return '';
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}:${String(sec).padStart(2, '0')}`;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
   };
+  const durOf = it => (typeof it.duration === 'number' ? fmtDur(it.duration) : (it.duration || ''));
   const fmtViews = n => {
     if (n === null || n === undefined || n === '') return '';
     n = Number(n);
@@ -77,198 +78,84 @@
     const d = new Date(iso);
     return isNaN(d) ? '' : d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   };
-  const relDay = iso => {
+  const fmtAgo = iso => {
     const d = new Date(iso);
     if (isNaN(d)) return '';
-    const days = Math.floor((Date.now() - d) / 864e5);
-    return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 30 ? `${days} days ago` : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const mins = Math.max(0, Math.round((Date.now() - d) / 60e3));
+    if (mins < 60) return mins <= 1 ? 'Just now' : `${mins} minutes ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return hrs === 1 ? '1 hour ago' : `${hrs} hours ago`;
+    const days = Math.round(hrs / 24);
+    if (days < 30) return days === 1 ? 'Yesterday' : `${days} days ago`;
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
   };
 
   /* =============================================================
-     Icy name: snow caps, icicles and a Santa hat, fitted to the
-     letter shapes (measured from a canvas render of the font)
+     Thumbnails: best available size, skeleton until it has loaded
      ============================================================= */
-  function buildIceTitle() {
-    const host = $('#ice-title');
-    const text = S.name || 'MagicTater';
-    const FS = 120, LS = 3;
-    const fontFamily = '"Russo One", "Rajdhani", "Arial Black", system-ui, sans-serif';
-    const font = `400 ${FS}px ${fontFamily}`;
-    const cv = document.createElement('canvas');
-    const ctx = cv.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-    ctx.font = font;
-    const chars = [...text];
-    const xs = [];
-    let adv = 0;
-    chars.forEach(ch => { xs.push(adv); adv += ctx.measureText(ch).width + LS; });
-    const textW = adv - LS;
-    const mets = chars.map(ch => ctx.measureText(ch));
-    const asc = Math.ceil(Math.max(...mets.map(m => m.actualBoundingBoxAscent || FS * 0.72)));
-    const desc = Math.ceil(Math.max(0, ...mets.map(m => m.actualBoundingBoxDescent || 0)));
-    const padX = 30, padTop = Math.round(FS * 0.74), padBot = 40;
-    const W = Math.ceil(textW + padX * 2), H = Math.ceil(padTop + asc + desc + padBot);
-    const y0 = padTop + asc; // baseline
-
-    cv.width = W; cv.height = H;
-    ctx.font = font;
-    ctx.fillStyle = '#fff';
-    ctx.textBaseline = 'alphabetic';
-    chars.forEach((ch, i) => ctx.fillText(ch, padX + xs[i], y0));
-    const px = ctx.getImageData(0, 0, W, H).data;
-    const ink = (x, y) => px[(y * W + x) * 4 + 3] > 120;
-    const top = new Int16Array(W).fill(-1), bot = new Int16Array(W).fill(-1);
-    for (let x = 0; x < W; x++) {
-      for (let y = 0; y < H; y++) if (ink(x, y)) { top[x] = y; break; }
-      for (let y = H - 1; y >= 0; y--) if (ink(x, y)) { bot[x] = y; break; }
+  // YouTube serves a 120×90 grey placeholder when a size doesn't exist, so step down
+  // maxres (1280) → sd (640) → hq (480). object-fit: cover crops any letterbox bars.
+  const hiRes = (window.devicePixelRatio || 1) > 1.4 || window.innerWidth > 1500;
+  function thumbHTML(it, { extra = '', eager = false, fill = false } = {}) {
+    const p = PLAT[it.platform] || PLAT.youtube;
+    let src = it.thumb || '', next = '';
+    if (it.platform === 'youtube' && it.id && !/_live\.jpg/.test(src)) {
+      const sizes = hiRes ? ['maxresdefault', 'sddefault', 'hqdefault'] : ['sddefault', 'hqdefault'];
+      src = `https://i.ytimg.com/vi/${encodeURIComponent(it.id)}/${sizes[0]}.jpg`;
+      next = sizes.slice(1).join(',');
     }
-
-    // deterministic pseudo-random so the title looks the same on every visit
-    let seed = 7;
-    const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-    const wobble = x => 0.5 + 0.3 * Math.sin(x * 0.23) + 0.2 * Math.sin(x * 0.61 + 1.3);
-    const f1 = n => n.toFixed(1);
-
-    // runs of columns whose top / bottom edge is smooth
-    function runs(arr, maxStep, keep) {
-      const out = [];
-      let cur = null;
-      for (let x = 0; x < W; x++) {
-        const v = arr[x];
-        const ok = v >= 0 && keep(x, v);
-        if (ok && cur && Math.abs(v - arr[x - 1]) <= maxStep) cur.push(x);
-        else { if (cur && cur.length) out.push(cur); cur = ok ? [x] : null; }
-      }
-      if (cur && cur.length) out.push(cur);
-      return out;
-    }
-
-    // Snow caps on every upward-facing edge
-    const depth = FS * 0.085;
-    let snow = '';
-    runs(top, 3, () => true).filter(r => r.length >= 7).forEach(r => {
-      const n = r.length, up = [], dn = [];
-      for (let k = 0; k < n; k += 2) {
-        const x = r[k], t = k / (n - 1 || 1);
-        const taper = Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, t))), 0.55);
-        up.push(`${x},${f1(top[x] - taper * (2.5 + 5 * wobble(x)) + 0.5)}`);
-        dn.unshift(`${x},${f1(top[x] + Math.max(1.5, taper * depth * (0.7 + 0.35 * wobble(x + 40))))}`);
-      }
-      const xe = r[n - 1];
-      up.push(`${xe},${top[xe] + 1}`);
-      snow += `<path d="M${up.join(' L')} L${dn.join(' L')}Z"/>`;
-    });
-
-    // Icicles under the flat bottoms that sit on the baseline (or the descender of g)
-    let icicles = '';
-    runs(bot, 1, (x, v) => v >= y0 - 4).filter(r => r.length >= 9).forEach(r => {
-      let x = r[0] + 3 + rnd() * 6;
-      while (x < r[r.length - 1] - 3) {
-        const xi = Math.round(x), yb = bot[xi] + 1;
-        const len = 9 + Math.pow(rnd(), 1.4) * 26, w = 4.5 + rnd() * 4.5, sk = (rnd() - 0.5) * 2.5;
-        icicles += `<path d="M${f1(xi - w / 2)},${yb - 2} Q${f1(xi - w * 0.28)},${f1(yb + len * 0.45)} ${f1(xi + sk)},${f1(yb + len)} Q${f1(xi + w * 0.28)},${f1(yb + len * 0.45)} ${f1(xi + w / 2)},${yb - 2}Z"/>`;
-        x += 11 + rnd() * 13;
-      }
-    });
-
-    // Santa hat on the first letter
-    const m0 = mets[0];
-    const inkL = padX + xs[0] - (m0.actualBoundingBoxLeft || 0);
-    const inkR = padX + xs[0] + (m0.actualBoundingBoxRight || m0.width);
-    const inkT = y0 - (m0.actualBoundingBoxAscent || asc);
-    const hs = ((inkR - inkL) / 100) * 0.96;
-    const hat = `<g class="hat" transform="translate(${f1((inkL + inkR) / 2 - 6)} ${f1(inkT + 5 * hs)}) rotate(-14) scale(${hs.toFixed(3)})">
-        <path d="M-46-6C-38-48-4-80 38-76C60-74 74-56 72-34C64-50 50-58 36-52C22-45 28-24 44-6Z" fill="url(#hatRed)"/>
-        <path d="M38-76C60-74 74-56 72-34C66-46 56-54 44-54C52-60 52-70 38-76Z" fill="#8f0f22" opacity=".55"/>
-        <path d="M-30-14C-20-44 4-66 30-70" fill="none" stroke="#ff8a8a" stroke-width="4" stroke-linecap="round" opacity=".35"/>
-        <rect x="-54" y="-16" width="108" height="24" rx="12" fill="url(#fur)"/>
-        <g fill="#fff">${[-44, -30, -16, -2, 12, 26, 40].map((cx, i) => `<circle cx="${cx}" cy="${i % 2 ? -14 : -15}" r="${i % 2 ? 6 : 7}"/>`).join('')}</g>
-        <circle cx="72" cy="-32" r="13" fill="url(#pom)"/>
-      </g>`;
-
-    // Sparkles on the ice
-    let spark = '';
-    for (let i = 0; i < 6; i++) {
-      let x = 0, tries = 0;
-      do { x = Math.round(padX + rnd() * textW); tries++; } while (top[x] < 0 && tries < 40);
-      if (top[x] < 0) continue;
-      const y = top[x] + 10 + rnd() * (bot[x] - top[x] - 20);
-      const s = 0.55 + rnd() * 0.7;
-      spark += `<g transform="translate(${x} ${f1(y)}) scale(${s.toFixed(2)})"><path class="spk" style="--d:${(i * 0.7).toFixed(1)}s" d="M0-9L1.8-1.8 9 0 1.8 1.8 0 9-1.8 1.8-9 0-1.8-1.8Z"/></g>`;
-    }
-
-    const tx = `x="${chars.map((_, i) => f1(padX + xs[i])).join(' ')}" y="${y0}"`;
-    const txt = `<text ${tx} font-family='${fontFamily}' font-size="${FS}">${esc(text)}</text>`;
-    const capY = y0 - asc;
-    host.innerHTML = `<span class="sr-only">${esc(text)}</span>
-      <svg class="ice-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient id="iceFill" gradientUnits="userSpaceOnUse" x1="0" y1="${capY}" x2="0" y2="${y0 + desc}">
-            <stop offset="0" stop-color="#ffffff"/><stop offset=".2" stop-color="#e3f8ff"/><stop offset=".5" stop-color="#8fdcff"/><stop offset=".8" stop-color="#3fa6ef"/><stop offset="1" stop-color="#2a74d4"/>
-          </linearGradient>
-          <linearGradient id="iceShine" x1="0" y1="0" x2="1" y2="1">
-            <stop offset=".38" stop-color="#fff" stop-opacity="0"/><stop offset=".47" stop-color="#fff" stop-opacity=".55"/><stop offset=".53" stop-color="#fff" stop-opacity="0"/>
-          </linearGradient>
-          <linearGradient id="icicle" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#f2fcff"/><stop offset=".55" stop-color="#b9e9ff" stop-opacity=".9"/><stop offset="1" stop-color="#7fd0ff" stop-opacity=".2"/>
-          </linearGradient>
-          <linearGradient id="hatRed" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ff3049"/><stop offset="1" stop-color="#c3112b"/></linearGradient>
-          <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d4ecf7"/></linearGradient>
-          <radialGradient id="pom" cx=".38" cy=".35" r=".7"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfe6f2"/></radialGradient>
-          <filter id="frost" x="0" y="0" width="100%" height="100%">
-            <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="4"/>
-            <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  3.2 0 0 0 -1.55"/>
-          </filter>
-          <filter id="snowShade" x="-5%" y="-30%" width="110%" height="180%">
-            <feDropShadow dx="0" dy="2" stdDeviation="1.4" flood-color="#2b6fae" flood-opacity=".55"/>
-          </filter>
-          <clipPath id="iceClip">${txt}</clipPath>
-        </defs>
-        <g class="icicles" fill="url(#icicle)">${icicles}</g>
-        <g class="depth" fill="#0d3966" stroke="#0d3966" stroke-width="6" stroke-linejoin="round" transform="translate(0 7)">${txt}</g>
-        <g fill="none" stroke="#04182e" stroke-width="7" stroke-linejoin="round">${txt}</g>
-        <g clip-path="url(#iceClip)">
-          <rect width="${W}" height="${H}" fill="url(#iceFill)"/>
-          <rect width="${W}" height="${H}" fill="#fff" filter="url(#frost)" opacity=".3"/>
-          <rect class="shine" width="${W}" height="${H}" fill="url(#iceShine)"/>
-        </g>
-        <g fill="none" stroke="#e8fbff" stroke-width="1.4" stroke-opacity=".55">${txt}</g>
-        <g class="caps" fill="#fbfeff" filter="url(#snowShade)">${snow}</g>
-        ${hat}
-        <g class="sparks" fill="#fff">${spark}</g>
-      </svg>`;
-    host.classList.add('built');
+    return `<span class="thumb is-loading">
+        ${src && fill ? `<img class="fill" src="${esc(src)}" data-next="${next}" alt="" loading="${eager ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer">` : ''}
+        ${src ? `<img src="${esc(src)}" data-next="${next}" alt="" loading="${eager ? 'eager' : 'lazy'}" decoding="async" referrerpolicy="no-referrer">` : ''}
+        <span class="thumb-fallback">${icon(p.icon)}</span>
+        ${extra}
+      </span>`;
   }
-  const fontReady = document.fonts && document.fonts.load
-    ? Promise.race([document.fonts.load('400 120px "Russo One"'), new Promise(r => setTimeout(r, 2500))])
-    : Promise.resolve();
-  fontReady.catch(() => {}).then(() => { try { buildIceTitle(); } catch (e) { console.warn('ice title', e); } });
+  function stepThumb(img) {
+    const [n, ...rest] = (img.dataset.next || '').split(',').filter(Boolean);
+    if (!n) return false;
+    img.dataset.next = rest.join(',');
+    img.src = img.src.replace(/[a-z]+default\.jpg/, `${n}.jpg`);
+    return true;
+  }
+  const thumbDone = (img, ok) => {
+    const t = img.closest('.thumb');
+    if (!t) return;
+    if (img.classList.contains('fill')) { if (!ok) img.remove(); return; }
+    t.classList.remove('is-loading');
+    t.classList.add(ok ? 'is-loaded' : 'is-failed');
+    if (!ok) img.remove();
+  };
+  document.addEventListener('load', e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.closest('.thumb')) return;
+    if (img.naturalWidth <= 120 && stepThumb(img)) return;
+    thumbDone(img, true);
+  }, true);
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.closest('.thumb')) return;
+    if (!stepThumb(img)) thumbDone(img, false);
+  }, true);
 
   /* =============================================================
-     Socials (YouTube + Kick)
+     Socials, platform buttons, games
      ============================================================= */
   const platList = ['youtube', 'kick'].map(id => PLAT[id]);
-  const socIcons = platList.map(p => `<li><a class="soc" href="${esc(p.url)}" ${ext} aria-label="${esc(p.label)}" style="--c:${esc(p.color)}">${icon(p.icon)}</a></li>`).join('');
-  ['#hero-socials', '#mm-socials'].forEach(id => { $(id).innerHTML = socIcons; });
+  $('#mm-socials').innerHTML = platList.map(p => `<li><a class="soc" href="${esc(p.url)}" ${ext} aria-label="${esc(p.label)}" style="--c:${esc(p.color)}">${icon(p.icon)}</a></li>`).join('');
   $('#foot-follow').innerHTML = ['kick', 'youtube'].map(id => PLAT[id]).map(p =>
     `<li><a class="follow" href="${esc(p.url)}" ${ext} style="--c:${esc(p.color)}">${icon(p.icon)}<span>${esc(p.label)}</span><small>${esc(p.handle)}</small></a></li>`).join('');
 
-  /* Hero stats */
-  const newestStream = (FEED.streams || []).slice().sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')))[0];
-  const mainGame = S.games[0];
-  $('#stats').innerHTML = [
-    { ic: 'cross', v: 'CS2', l: `${mainGame ? mainGame.share : 70}% of streams` },
-    newestStream ? { ic: 'clock', v: relDay(newestStream.published), l: 'Last stream', id: 'stat-last' } : null,
-    { ic: 'cal', v: String(S.onYouTubeSince || 2021), l: 'On YouTube since' },
-  ].filter(Boolean).map(s => `
-    <li class="hstat"${s.id ? ` id="${s.id}"` : ''}><span class="hstat-ic">${icon(s.ic)}</span><span><b>${esc(s.v)}</b><small>${esc(s.l)}</small></span></li>`).join('');
-
-  function renderLastStream() {
-    const el = $('#stat-last b');
-    if (el && lists.streams[0]) el.textContent = relDay(lists.streams[0].published);
+  function renderPlats() {
+    $('#hero-plats').innerHTML = platList.map(p => {
+      const on = live[p.id] && live[p.id].live;
+      return `<li><a class="plat${on ? ' is-live' : ''}" id="cta-${p.id === 'youtube' ? 'yt' : 'kick'}" href="${esc(on && p.id === 'youtube' ? `${YT.url}/live` : p.url)}" ${ext} style="--c:${esc(p.color)}">
+        ${icon(p.icon)}<span><b>${esc(p.label)}</b><small>${esc(p.handle)}</small></span>${on ? '<em class="plat-live">Live</em>' : ''}
+      </a></li>`;
+    }).join('');
   }
+  PLAT.youtube.id = 'youtube'; PLAT.kick.id = 'kick';
 
-  /* Games (About) */
   $('#games').innerHTML = S.games.map(g => `
     <li class="game">
       <div class="game-top"><b>${esc(g.name)}</b><span>${Number(g.share)}%</span></div>
@@ -277,159 +164,140 @@
     </li>`).join('');
 
   /* =============================================================
-     Latest streams / videos cards + lightbox
+     Streams, videos and clips: data + cards + lightbox
      ============================================================= */
-  // Sources: data/feed.js (with views + durations), refreshed live in the browser below
+  const byDate = (a, b) => String(b.published || '').localeCompare(String(a.published || ''));
+  const manualClips = (S.clips || []).map(c => ({
+    platform: 'youtube', id: c.youtubeId, title: c.title, duration: c.duration, published: c.date,
+    url: c.youtubeId ? `https://www.youtube.com/watch?v=${c.youtubeId}` : YT.url, tags: c.tags, game: c.game,
+  }));
   const feedSrc = {
     yt: (FEED.streams || []).filter(x => x.platform !== 'kick'),
     kick: (FEED.streams || []).filter(x => x.platform === 'kick'),
     videos: (FEED.videos || []).slice(),
+    clips: (FEED.clips || []).slice(),
   };
-  const byDate = (a, b) => String(b.published || '').localeCompare(String(a.published || ''));
-  const lists = { streams: [], videos: [], clips: [] };
+  const lists = { streams: [], videos: [], clips: [], clipsView: [] };
+  const pending = { streams: true, videos: true, clips: true };
   function rebuildLists() {
     lists.streams = feedSrc.yt.concat(feedSrc.kick).sort(byDate).slice(0, 6);
     lists.videos = feedSrc.videos.slice(0, 6);
+    const seen = new Set();
+    lists.clips = manualClips.concat(feedSrc.clips).filter(c => c.id && !seen.has(c.id) && seen.add(c.id)).map(clipInfo);
   }
-  rebuildLists();
 
   const isLiveItem = it => it.platform === 'youtube' && live.youtube.live && live.youtube.id === it.id;
-  const thumbOf = it => it.thumb || (it.platform === 'youtube' && it.id ? `https://i.ytimg.com/vi/${encodeURIComponent(it.id)}/hqdefault.jpg` : '');
+  const metaHTML = (it, p) => `<span class="meta">
+      <span class="pf" style="--c:${esc(p.color)}" title="${esc(p.label)}">${icon(p.icon)}</span>
+      ${it.views !== null && it.views !== undefined ? `<span>${esc(fmtViews(it.views))}</span>` : ''}
+      ${it.published ? `<time datetime="${esc(it.published)}" title="${esc(fmtDate(it.published))}">${esc(fmtAgo(it.published))}</time>` : ''}
+    </span>`;
+
   function card(it, i, list) {
     const p = PLAT[it.platform] || PLAT.youtube;
-    const fresh = it.published && Date.now() - new Date(it.published) < 36 * 3600e3;
-    const th = thumbOf(it);
-    const meta = [fmtViews(it.views), fmtDate(it.published)].filter(Boolean).map(esc).join(' · ');
-    return `<li class="vcard-item reveal" style="--d:${(i % 3) * 0.06}s">
-      <button class="vcard" type="button" data-list="${list}" data-i="${i}" aria-label="Play: ${esc(it.title)}">
-        <span class="thumb">
-          ${th ? `<img src="${esc(th)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
-          <span class="thumb-fallback">${icon(p.icon)}</span>
-          <span class="thumb-shade"></span>
-          ${isLiveItem(it) ? '<span class="chip chip-live"><span class="dot"></span> Live</span>' : fresh ? '<span class="chip chip-new">New</span>' : ''}
-          ${it.duration ? `<span class="dur">${esc(typeof it.duration === 'number' ? fmtDur(it.duration) : it.duration)}</span>` : ''}
-          <span class="play-sm">${icon('play')}</span>
-        </span>
-        <span class="vcard-body">
-          <b>${esc(it.title)}</b>
-          <small><span class="pf" style="--c:${esc(p.color)}">${icon(p.icon)}</span>${meta}</small>
-        </span>
+    const liveNow = isLiveItem(it);
+    const fresh = !liveNow && it.published && Date.now() - new Date(it.published) < 36 * 3600e3;
+    const dur = liveNow ? '' : durOf(it);
+    const badges = `${liveNow ? '<span class="badge badge-live"><span class="dot"></span>Live</span>' : fresh ? '<span class="badge badge-new">New</span>' : ''}
+      ${dur ? `<span class="badge badge-dur">${esc(dur)}</span>` : ''}
+      <span class="play-cue">${icon('play')}<span>Play</span></span>`;
+    return `<li>
+      <button class="vcard" type="button" data-list="${list}" data-i="${i}" aria-label="Play ${esc(it.title)}">
+        ${thumbHTML(it, { extra: badges })}
+        <span class="vcard-body"><b>${esc(it.title)}</b>${metaHTML(it, p)}</span>
       </button>
     </li>`;
   }
+  const skeletons = (n, cls) => Array.from({ length: n }, () => `<li aria-hidden="true"><span class="${cls} skel">
+      <span class="thumb is-loading"></span>
+      <span class="vcard-body"><span class="skel-line"></span><span class="skel-line short"></span></span>
+    </span></li>`).join('');
   function emptyFeed(kind) {
     const url = kind === 'videos' ? `${YT.url}/videos` : `${YT.url}/streams`;
-    return `<li class="feed-empty glass">
-      <p><b>No ${kind} listed yet.</b> The list fills in when <code>tools/update-feed.py</code> runs (start-local.bat does it for you).</p>
-      <a class="btn btn-ghost" href="${esc(url)}" ${ext}>${icon('yt')} Open on YouTube</a>
+    return `<li class="feed-empty">
+      <p><b>No ${kind === 'videos' ? 'videos' : 'replays'} to show yet.</b> They appear here as soon as YouTube lists them.</p>
+      <a class="btn btn-ghost" href="${esc(url)}" ${ext}>${icon('yt')} Open YouTube</a>
     </li>`;
   }
   function renderGrid(kind) {
     const el = $(kind === 'streams' ? '#stream-grid' : '#video-grid');
     const list = lists[kind];
-    el.innerHTML = list.length ? list.map((it, i) => card(it, i, kind)).join('') : emptyFeed(kind);
-    observeReveals(el);
+    el.innerHTML = list.length ? list.map((it, i) => card(it, i, kind)).join('') : pending[kind] ? skeletons(3, 'vcard') : emptyFeed(kind);
+    el.setAttribute('aria-busy', String(!list.length && pending[kind]));
   }
 
-  // Kick past broadcasts: read straight from Kick's public API (it allows browser requests)
   async function loadKickVods() {
-    if (!KK.slug) return;
+    if (!API || !KK.slug) return;
     try {
-      const r = await fetchWithTimeout(`https://kick.com/api/v2/channels/${encodeURIComponent(KK.slug)}/videos`);
-      if (!r.ok) return;
-      const data = await r.json();
-      if (!Array.isArray(data) || !data.length) return;
+      const vods = await API.kickVods(KK.slug, 6);
       const have = new Set(feedSrc.kick.map(s => s.id));
-      const vods = data.slice(0, 6).map(v => {
-        const video = v.video || {};
-        const uuid = video.uuid || v.uuid;
-        let thumb = v.thumbnail;
-        if (thumb && typeof thumb === 'object') thumb = thumb.src || thumb.url;
-        return {
-          platform: 'kick', id: uuid,
-          title: String(v.session_title || 'Kick stream'),
-          published: v.start_time || v.created_at,
-          views: video.views ?? v.viewer_count ?? null,
-          duration: Math.round((Number(v.duration) || 0) / 1000) || null,
-          url: uuid ? `${KK.url}/videos/${uuid}` : KK.url,
-          thumb: typeof thumb === 'string' ? thumb : '',
-        };
-      }).filter(v => v.id && !have.has(v.id));
-      if (!vods.length) return;
-      feedSrc.kick = feedSrc.kick.concat(vods);
+      const add = vods.filter(v => !have.has(v.id));
+      if (!add.length) return;
+      feedSrc.kick = feedSrc.kick.concat(add);
       rebuildLists();
       renderGrid('streams');
+      renderBanner();
     } catch (e) { /* Kick unreachable: YouTube list stays */ }
   }
 
-  // Newest streams/videos straight from YouTube, so new ones show up without rebuilding feed.js.
-  // YouTube's feed can't be read by browsers directly (no CORS), so it goes through rss2json.com.
-  // Views and durations still come from feed.js; brand-new items show without them until the next update.
-  const FEED_PROXY = 'https://api.rss2json.com/v1/api.json?rss_url=';
-  const ytFeedUrl = prefix => `https://www.youtube.com/feeds/videos.xml?playlist_id=${prefix}${YT.channelId.slice(2)}`;
-  async function fetchYtList(prefix) {
-    const key = `mt-feed-${prefix}`;
-    try {
-      const c = JSON.parse(store.get(key) || 'null');
-      if (c && Date.now() - c.t < 10 * 60e3 && Array.isArray(c.items)) return c.items;
-    } catch (e) { /* bad cache */ }
-    const r = await fetchWithTimeout(FEED_PROXY + encodeURIComponent(ytFeedUrl(prefix)));
-    if (!r.ok) throw new Error(`feed ${r.status}`);
-    const j = await r.json();
-    if (j.status !== 'ok' || !Array.isArray(j.items)) throw new Error('feed not ok');
-    const items = j.items.map(it => {
-      const id = String(it.guid || '').replace('yt:video:', '') || ((String(it.link || '').match(/v=([\w-]{11})/) || [])[1]);
-      return id && {
-        platform: 'youtube', id, title: String(it.title || ''),
-        published: it.pubDate ? `${String(it.pubDate).replace(' ', 'T')}Z` : '',
-        url: `https://www.youtube.com/watch?v=${id}`, thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-      };
-    }).filter(Boolean).slice(0, 6);
-    store.set(key, JSON.stringify({ t: Date.now(), items }));
-    return items;
-  }
+  // Newest items straight from YouTube, so new ones show up without rebuilding feed.js.
+  // Views and durations come from feed.js; brand-new items show without them until the next update.
   function mergeKnown(fresh, known) {
     const map = new Map(known.map(x => [x.id, x]));
-    return fresh.map(f => ({ ...(map.get(f.id) || { views: null, duration: null }), ...f }));
+    return fresh.map(f => {
+      const k = map.get(f.id) || {};
+      return { ...k, ...f, views: f.views ?? k.views ?? null, duration: f.duration ?? k.duration ?? null };
+    });
   }
   async function refreshFeed() {
-    const sig = () => JSON.stringify([lists.streams, lists.videos].map(l => l.map(x => x.id + x.title)));
+    const sig = () => JSON.stringify([lists.streams, lists.videos, lists.clips].map(l => l.map(x => x.id + x.title)));
     const before = sig();
-    const [st, vi] = await Promise.allSettled([fetchYtList('UULV'), fetchYtList('UULF')]);
-    if (st.status === 'fulfilled' && st.value.length) feedSrc.yt = mergeKnown(st.value, feedSrc.yt);
-    if (vi.status === 'fulfilled' && vi.value.length) feedSrc.videos = mergeKnown(vi.value, feedSrc.videos);
+    if (API) {
+      const [st, vi, cl] = await Promise.allSettled([
+        API.youtubeList(YT.channelId, 'UULV', 6), API.youtubeList(YT.channelId, 'UULF', 6), API.youtubeList(YT.channelId, 'UUSH', 12),
+      ]);
+      if (st.status === 'fulfilled' && st.value.length) feedSrc.yt = mergeKnown(st.value, feedSrc.yt);
+      if (vi.status === 'fulfilled' && vi.value.length) feedSrc.videos = mergeKnown(vi.value, feedSrc.videos);
+      if (cl.status === 'fulfilled' && cl.value.length) feedSrc.clips = mergeKnown(cl.value, feedSrc.clips);
+    }
+    const wasPending = pending.streams;
+    pending.streams = pending.videos = pending.clips = false;
     rebuildLists();
-    if (sig() !== before) {
+    if (sig() !== before || wasPending) {
       renderGrid('streams');
       renderGrid('videos');
-      renderLastStream();
+      renderClips();
+      renderBanner();
     }
   }
 
+  /* ---------- Lightbox ---------- */
   const lb = $('#lightbox');
   let lbList = 'streams', lbIndex = -1;
+  const lbItems = () => (lbList === 'clips' ? lists.clipsView : lists[lbList]);
 
   function renderMedia() {
-    const it = lists[lbList][lbIndex];
+    const items = lbItems();
+    const it = items[lbIndex];
     if (!it) return;
     const p = PLAT[it.platform] || PLAT.youtube;
-    const total = lists[lbList].length;
+    const total = items.length;
+    lb.classList.toggle('vertical', lbList === 'clips');
     $('#lb-title').textContent = it.title;
-    $('#lb-meta').textContent = [p.label, it.duration ? (typeof it.duration === 'number' ? fmtDur(it.duration) : it.duration) : '', fmtViews(it.views), fmtDate(it.published)].filter(Boolean).join(' · ');
+    $('#lb-meta').textContent = [p.label, durOf(it), fmtViews(it.views), fmtDate(it.published)].filter(Boolean).join('  ·  ');
     $('#lb-count').textContent = `${lbIndex + 1} / ${total}`;
     const url = it.url || (it.platform === 'youtube' ? `https://www.youtube.com/watch?v=${it.id}` : KK.url);
     $('#lb-open').href = url;
     $('#lb-open').innerHTML = `${icon(p.icon)} Open on ${esc(p.label)}`;
     const canEmbed = it.platform === 'youtube' && it.id && !isFile;
-    const th = thumbOf(it);
     $('#lb-stage').innerHTML = canEmbed
       ? `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(it.id)}?autoplay=1&rel=0" title="${esc(it.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe>`
       : `<div class="lb-ph">
-          ${th ? `<img src="${esc(th)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+          ${thumbHTML(it, { eager: true })}
           <div class="lb-ph-msg">
             <span class="big-play">${icon('play')}</span>
             <p>${isFile && it.platform === 'youtube' ? 'Videos play here once the site runs from start-local.bat or a web host.' : `This one plays on ${esc(p.label)}.`}</p>
-            <a class="btn btn-primary" href="${esc(url)}" ${ext}>Watch on ${esc(p.label)} ${icon('out')}</a>
+            <a class="btn btn-primary" href="${esc(url)}" ${ext}>Watch on ${esc(p.label)}</a>
           </div>
         </div>`;
     $('#lb-prev').hidden = $('#lb-next').hidden = total < 2;
@@ -446,13 +314,13 @@
     if (typeof lb.close === 'function') lb.close(); else { lb.removeAttribute('open'); lb.dispatchEvent(new Event('close')); }
   }
   function stepMedia(d) {
-    const n = lists[lbList].length;
+    const n = lbItems().length;
     if (n < 2) return;
     lbIndex = (lbIndex + d + n) % n;
     renderMedia();
   }
   document.addEventListener('click', e => {
-    const b = e.target.closest('.vcard');
+    const b = e.target.closest('.vcard[data-list], .ccard[data-list]');
     if (b) openMedia(b.dataset.list, Number(b.dataset.i));
   });
   $('#lb-close').addEventListener('click', closeMedia);
@@ -469,59 +337,146 @@
   });
 
   /* =============================================================
-     Live status (Kick API + YouTube oEmbed), live player
+     Highlights: filterable clip gallery (YouTube Shorts + data.js clips)
+     ============================================================= */
+  const CLIP_TYPES = [
+    { id: 'clutch', label: 'Clutches', one: 'Clutch', test: /\b1v[1-5]\b|clutch/i },
+    { id: 'multikill', label: 'Multi-kills', one: 'Multi-kill', test: /\b[2-5]k\b|\bace\b|\bmulti/i },
+    { id: 'moments', label: 'Moments', one: 'Moment', test: null },
+  ];
+  function clipInfo(c) {
+    const raw = String(c.title || '');
+    let title = raw.replace(/#[^\s#]+/g, '').replace(/\s{2,}/g, ' ').trim();
+    if (!title || /visit my (youtube )?channel|full video/i.test(title)) title = 'CS2 clip';
+    title = title.charAt(0).toUpperCase() + title.slice(1);
+    const game = c.game || (/apex/i.test(raw) ? 'Apex' : /minecraft/i.test(raw) ? 'Minecraft' : 'CS2');
+    let tags = Array.isArray(c.tags) && c.tags.length ? c.tags : CLIP_TYPES.filter(t => t.test && t.test.test(raw)).map(t => t.id);
+    if (!tags.length) tags = ['moments'];
+    return { ...c, title, game, tags };
+  }
+  let clipFilter = 'all';
+  function clipCard(c, i) {
+    const type = CLIP_TYPES.find(t => t.id === c.tags[0]);
+    const dur = durOf(c);
+    const badges = `${type ? `<span class="badge badge-tag">${esc(type.one)}</span>` : ''}
+      ${dur ? `<span class="badge badge-dur">${esc(dur)}</span>` : ''}
+      <span class="play-cue">${icon('play')}<span>Play</span></span>`;
+    return `<li style="--i:${i}">
+      <button class="ccard" type="button" data-list="clips" data-i="${i}" aria-label="Play clip: ${esc(c.title)}">
+        ${thumbHTML(c, { extra: badges, fill: true })}
+        <span class="ccard-body"><b>${esc(c.title)}</b><small>${esc(c.game)}${c.published ? ` <time datetime="${esc(c.published)}">${esc(fmtAgo(c.published))}</time>` : ''}</small></span>
+      </button>
+    </li>`;
+  }
+  function renderClips(animate) {
+    const grid = $('#clip-grid'), empty = $('#clip-empty'), bar = $('#clip-filters');
+    const all = lists.clips;
+    const games = [...new Set(all.map(c => c.game))];
+    const filters = [{ id: 'all', label: 'All', n: all.length }]
+      .concat(CLIP_TYPES.map(t => ({ id: t.id, label: t.label, n: all.filter(c => c.tags.includes(t.id)).length })))
+      .concat(games.length > 1 ? games.map(g => ({ id: `game:${g}`, label: g, n: all.filter(c => c.game === g).length })) : [])
+      .filter(f => f.id === 'all' || f.n);
+    if (!filters.some(f => f.id === clipFilter)) clipFilter = 'all';
+    bar.innerHTML = all.length ? filters.map(f => `<button type="button" class="chip-btn" data-filter="${esc(f.id)}" aria-pressed="${f.id === clipFilter}">${esc(f.label)}<span class="n">${f.n}</span></button>`).join('') : '';
+    lists.clipsView = all.filter(c => clipFilter === 'all' || c.tags.includes(clipFilter) || `game:${c.game}` === clipFilter);
+
+    if (!all.length) {
+      grid.innerHTML = pending.clips ? skeletons(6, 'ccard') : '';
+      grid.setAttribute('aria-busy', String(pending.clips));
+      empty.hidden = pending.clips;
+      empty.innerHTML = `<p><b>No clips yet.</b> Shorts posted on the channel show up here on their own.</p>
+        <a class="btn btn-ghost" href="${esc(`${YT.url}/shorts`)}" ${ext}>${icon('yt')} Shorts on YouTube</a>`;
+      return;
+    }
+    empty.hidden = true;
+    grid.setAttribute('aria-busy', 'false');
+    grid.classList.toggle('animate', !!animate && !reduceMotion);
+    grid.innerHTML = lists.clipsView.map(clipCard).join('');
+  }
+  $('#clip-filters').addEventListener('click', e => {
+    const b = e.target.closest('[data-filter]');
+    if (!b || b.dataset.filter === clipFilter) return;
+    clipFilter = b.dataset.filter;
+    renderClips(true);
+  });
+
+  /* =============================================================
+     Live status (via js/api.js), hero banner, live player
      ============================================================= */
   const demoLive = location.hash === '#live';
   const live = { youtube: { live: false }, kick: { live: false }, checked: false, src: null };
-
-  async function fetchWithTimeout(url) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 8000);
-    try { return await fetch(url, { signal: ctl.signal, credentials: 'omit' }); }
-    finally { clearTimeout(timer); }
-  }
-  async function checkKick() {
-    const r = await fetchWithTimeout(`https://kick.com/api/v2/channels/${encodeURIComponent(KK.slug)}`);
-    if (!r.ok) throw new Error(`Kick ${r.status}`);
-    const j = await r.json();
-    const ls = j && j.livestream;
-    if (!ls) return { live: false };
-    const cat = ls.categories && ls.categories[0] ? String(ls.categories[0].name || '') : '';
-    return { live: true, title: String(ls.session_title || 'Live on Kick'), viewers: Number(ls.viewer_count) || 0, game: cat };
-  }
-  async function checkYouTube() {
-    // oEmbed resolves /channel/<id>/live only while a stream is on; it answers 404 otherwise
-    const liveUrl = `https://www.youtube.com/channel/${YT.channelId}/live`;
-    const r = await fetchWithTimeout(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(liveUrl)}`);
-    if ([400, 401, 403, 404].includes(r.status)) return { live: false };
-    if (!r.ok) throw new Error(`YouTube ${r.status}`);
-    const j = await r.json();
-    const m = String(j.html || '').match(/embed\/([\w-]{11})/);
-    return m ? { live: true, id: m[1], title: String(j.title || 'Live on YouTube') } : { live: false };
-  }
   const liveOn = () => (live.youtube.live ? 'youtube' : live.kick.live ? 'kick' : null);
+
+  function renderBanner() {
+    const el = $('#onair');
+    const on = liveOn();
+    const latest = lists.streams[0] || lists.videos[0];
+    const state = on ? 'live' : live.checked ? 'offline' : 'checking';
+    el.dataset.state = state;
+    const thumbBtn = $('#onair-thumb');
+    let title, meta = [], label, actions, thumbItem, thumbBadge = '';
+
+    if (on) {
+      const p = PLAT[on], info = live[on];
+      label = `Live now on ${p.label}`;
+      title = info.title || 'MagicTater is live';
+      if (info.game) meta.push(`<span class="tag">${esc(info.game)}</span>`);
+      if (info.viewers) meta.push(`<span>${icon('eye')} ${esc(info.viewers.toLocaleString('en-US'))} watching</span>`);
+      if (live.youtube.live && live.kick.live) meta.push('<span>Also live on Kick</span>');
+      thumbItem = { platform: on, id: info.id, title, thumb: info.thumb || (latest && latest.thumb) || '' };
+      thumbBadge = '<span class="badge badge-live"><span class="dot"></span>Live</span>';
+      actions = `<a class="btn btn-live" href="#live-now">${icon('play')} Watch live</a>
+        <a class="btn btn-ghost" href="${esc(on === 'kick' ? KK.url : `${YT.url}/live`)}" ${ext}>${icon(p.icon)} Open on ${esc(p.label)}</a>`;
+      thumbBtn.setAttribute('aria-label', 'Watch the live stream');
+    } else {
+      label = state === 'checking' ? 'Checking live status' : 'Offline right now';
+      if (latest) {
+        const p = PLAT[latest.platform] || PLAT.youtube;
+        title = latest.title;
+        meta.push(`<span>Last stream <time datetime="${esc(latest.published)}" title="${esc(fmtDate(latest.published))}">${esc(fmtAgo(latest.published).toLowerCase())}</time></span>`);
+        if (durOf(latest)) meta.push(`<span>${esc(durOf(latest))} long</span>`);
+        meta.push(`<span class="pf" style="--c:${esc(p.color)}">${icon(p.icon)} ${esc(p.label)}</span>`);
+        thumbItem = latest;
+        thumbBadge = '<span class="badge badge-replay">Replay</span>';
+        actions = `<button class="btn btn-primary" type="button" data-play-latest>${icon('play')} Watch replay</button>
+          <a class="btn btn-ghost" href="#streams">All replays</a>`;
+        thumbBtn.setAttribute('aria-label', `Play the latest stream: ${latest.title}`);
+      } else {
+        title = pending.streams ? '' : 'Streams land here once the first one is up';
+        actions = `<a class="btn btn-primary" href="${esc(YT.url)}" ${ext}>${icon('yt')} Open YouTube</a>`;
+      }
+    }
+    $('#onair-label').textContent = label;
+    $('#onair-title').innerHTML = title ? esc(title) : '<span class="skel-line"></span>';
+    $('#onair-meta').innerHTML = meta.join('');
+    $('#onair-act').innerHTML = actions;
+    const key = thumbItem ? `${thumbItem.platform}:${thumbItem.id}:${state}` : '';
+    if (thumbBtn.dataset.key !== key) {
+      thumbBtn.dataset.key = key;
+      thumbBtn.innerHTML = thumbItem ? thumbHTML(thumbItem, { extra: thumbBadge, eager: true }) : '<span class="thumb is-loading"></span>';
+    }
+    thumbBtn.disabled = !thumbItem;
+  }
+  $('#onair').addEventListener('click', e => {
+    const playLatest = e.target.closest('[data-play-latest], #onair-thumb');
+    if (!playLatest) return;
+    if (liveOn()) { $('#live-now').scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
+    if (lists.streams.length) openMedia('streams', 0);
+    else if (lists.videos.length) openMedia('videos', 0);
+  });
 
   function renderStatus() {
     const on = liveOn();
     const p = on ? PLAT[on] : null;
-    const info = on ? live[on] : null;
-
-    const status = $('#status');
-    status.classList.toggle('is-live', !!on);
-    $('.status-t', status).textContent = on ? 'Live now' : 'Offline';
-    $('.status-s', status).textContent = on
-      ? `On ${p.label}: ${info.title}`
-      : live.checked ? 'Catch the replays below · mostly live on YouTube' : 'Checking live status…';
-
-    const watchUrl = on === 'kick' ? KK.url : on === 'youtube' ? `${YT.url}/live` : `${YT.url}/streams`;
+    const watchUrl = `${YT.url}/streams`;
     $$('.live-cta').forEach(b => {
       b.href = on ? '#live-now' : watchUrl;
       if (on) b.removeAttribute('target'); else b.setAttribute('target', '_blank');
       b.classList.toggle('is-live', !!on);
-      $('.live-label', b).innerHTML = on ? `LIVE ${icon(p.icon)}` : 'Watch now';
+      $('.live-label', b).innerHTML = on ? `Live ${icon(p.icon)}` : 'Watch';
     });
-    $('#cta-kick').classList.toggle('is-live', !!live.kick.live);
-    $('#cta-yt').classList.toggle('is-live', !!live.youtube.live);
+    renderPlats();
+    renderBanner();
   }
 
   function renderLive() {
@@ -537,7 +492,7 @@
     $$('#src-switch button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === src)));
     $('#live-title').textContent = info.title || 'MagicTater is live';
     $('#live-sub').textContent = src === 'kick'
-      ? ['Live on Kick', info.viewers ? `${info.viewers.toLocaleString()} watching` : '', info.game].filter(Boolean).join(' · ')
+      ? ['Live on Kick', info.viewers ? `${info.viewers.toLocaleString('en-US')} watching` : '', info.game].filter(Boolean).join('  ·  ')
       : 'Live on YouTube right now';
     const stage = $('#live-player');
     let url;
@@ -561,10 +516,16 @@
   }
 
   async function refreshLive() {
-    const [yt, kk] = await Promise.allSettled([checkYouTube(), checkKick()]);
+    const [yt, kk] = API
+      ? await Promise.allSettled([API.checkYouTube(YT.channelId), API.checkKick(KK.slug)])
+      : [{ status: 'rejected' }, { status: 'rejected' }];
     live.youtube = yt.status === 'fulfilled' ? yt.value : { live: false, failed: true };
     live.kick = kk.status === 'fulfilled' ? kk.value : { live: false, failed: true };
-    if (demoLive) live.youtube = { live: true, id: (lists.streams[0] || {}).id || null, title: 'Preview of the live look (#live)' };
+    if (demoLive) {
+      const s = lists.streams[0] || {};
+      live.youtube = { live: true, id: s.id || null, title: 'Preview of the live look (#live)', thumb: s.id ? `https://i.ytimg.com/vi/${s.id}/hqdefault.jpg` : '' };
+      live.kick = { live: false };
+    }
     live.checked = true;
     const liveKey = live.youtube.live ? live.youtube.id : '';
     if (liveKey !== (live.lastKey || '')) renderGrid('streams');
@@ -857,8 +818,10 @@
     const ok = await copyText(src.text());
     if (ok) {
       btn.classList.add('ok');
+      const box = $(src.target).closest('.copy-row, .cfg-pre, .steps li') || $(src.target);
+      box.classList.remove('flash'); void box.offsetWidth; box.classList.add('flash');
       $('use', btn).setAttribute('href', '#i-check');
-      lbl.textContent = 'Copied!';
+      lbl.textContent = 'Copied';
       toast(`${src.label} copied to clipboard`);
       clearTimeout(btn._t);
       btn._t = setTimeout(() => {
@@ -876,10 +839,21 @@
     }
   });
 
+  /* ---------- Hero: aim with my crosshair ---------- */
+  // The hero's cursor is the real crosshair from the cfg, at the size it has in game.
+  (() => {
+    const u = SCREEN_H / 480;
+    const ext = Math.max(...crosshairRects(X, u).map(([ax, ay, w, h]) => Math.max(Math.abs(ax), Math.abs(ax + w), Math.abs(ay), Math.abs(ay + h))));
+    const size = Math.min(64, Math.max(16, Math.ceil(ext + 4) * 2));
+    const c = size / 2;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${crosshairMarkup(X, u, c, c)}</svg>`;
+    document.documentElement.style.setProperty('--xh-cursor', `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${c} ${c}, crosshair`);
+  })();
+
   /* =============================================================
-     Gear + Highlights (soft "coming soon" while empty)
+     Gear (soft "coming soon" while empty)
      ============================================================= */
-  const soon = (title, text) => `<div class="soon glass">
+  const soon = (title, text) => `<div class="soon">
       <span class="soon-mark" aria-hidden="true">
         <svg viewBox="0 0 64 64"><circle class="ring" cx="32" cy="32" r="29"/><circle cx="32" cy="32" r="21"/><path d="M24.5 24.5l15 15M39.5 24.5l-15 15"/></svg>
       </span>
@@ -894,20 +868,12 @@
       <h3>${esc(g.group)}</h3>
       <ul class="gear-grid">
         ${g.items.map(it => `
-          <li class="gear glass glow">
+          <li class="gear panel-card glow">
             <span class="gear-ic">${icon(it.icon)}</span>
             <div><small>${esc(it.label)}</small><b>${esc(it.name)}</b>${it.spec ? `<span class="spec">${esc(it.spec)}</span>` : ''}</div>
           </li>`).join('')}
       </ul>
     </div>`).join('') : soon('Gear & PC specs', 'The full setup list (PC, mouse, keyboard, monitor and stream gear) is on the way.');
-
-  lists.clips = (S.clips || []).map(c => ({
-    platform: 'youtube', id: c.youtubeId, title: c.title, duration: c.duration, published: c.date,
-    url: c.youtubeId ? `https://www.youtube.com/watch?v=${c.youtubeId}` : YT.url,
-  }));
-  $('#clips').innerHTML = lists.clips.length
-    ? `<ul class="vgrid">${lists.clips.map((c, i) => card(c, i, 'clips')).join('')}</ul>`
-    : soon('Highlights', 'Best clutches, aces and funny moments from the streams will land here.');
 
   /* =============================================================
      Setup tabs (ARIA tabs, arrow keys, remembered choice)
@@ -953,10 +919,9 @@
   $('#about-facts').innerHTML = A.facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
 
   /* =============================================================
-     Falling snow (canvas) + toggle
+     Winter mode: falling snow + icy name (off by default)
      ============================================================= */
   const snowCv = $('#snow');
-  const snowBtn = $('#snow-toggle');
   const sctx = snowCv.getContext('2d');
   let flakes = [], snowRaf = 0, snowOn = false, sw0 = 0, sh0 = 0, lastT = 0;
 
@@ -1001,22 +966,43 @@
     sctx.globalAlpha = 1;
     snowRaf = requestAnimationFrame(drawSnow);
   }
-  function setSnow(on, save) {
+  function setSnow(on) {
     snowOn = on;
-    snowBtn.setAttribute('aria-pressed', String(on));
     snowCv.classList.toggle('on', on);
     cancelAnimationFrame(snowRaf);
     if (on) { sizeSnow(); lastT = 0; snowRaf = requestAnimationFrame(drawSnow); }
     else sctx.clearRect(0, 0, sw0, sh0);
-    if (save) store.set('mt-snow', on ? '1' : '0');
   }
-  snowBtn.addEventListener('click', () => {
-    setSnow(!snowOn, true);
-    toast(snowOn ? 'Let it snow ❄' : 'Snow off');
+  const winterBtn = $('#winter-toggle');
+  const wordmark = $('#wordmark');
+  const wordmarkHTML = wordmark.innerHTML;
+  let winterOn = false, winterScript = null;
+  const loadWinter = () => winterScript || (winterScript = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'js/winter.js';
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  }));
+  async function setWinter(on, save) {
+    winterOn = on;
+    winterBtn.setAttribute('aria-pressed', String(on));
+    document.documentElement.classList.toggle('winter', on);
+    setSnow(on && !reduceMotion);
+    if (save) store.set('mt-winter', on ? '1' : '0');
+    if (!on) { wordmark.innerHTML = wordmarkHTML; wordmark.classList.remove('built'); return; }
+    try {
+      await loadWinter();
+      if (!winterOn) return;
+      await window.MT_WINTER.build(wordmark, S.name || 'MagicTater');
+      if (!winterOn) { wordmark.innerHTML = wordmarkHTML; wordmark.classList.remove('built'); }
+    } catch (e) { console.warn('winter mode', e); }
+  }
+  winterBtn.addEventListener('click', () => {
+    setWinter(!winterOn, true);
+    toast(winterOn ? 'Winter mode on' : 'Winter mode off');
   });
   window.addEventListener('resize', () => { if (snowOn) sizeSnow(); });
-  const savedSnow = store.get('mt-snow');
-  setSnow(savedSnow ? savedSnow === '1' : !reduceMotion, false);
+  if (store.get('mt-winter') === '1') setWinter(true, false);
 
   /* =============================================================
      Navbar: scrolled state, scroll-spy, mobile menu
@@ -1058,24 +1044,22 @@
     moveIndicator(activeTab);
   });
 
-  /* =============================================================
-     Motion: scroll reveal, cursor glow
-     ============================================================= */
-  const revealObs = 'IntersectionObserver' in window && !reduceMotion
-    ? new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (!entry.isIntersecting) return;
-        const el = entry.target;
-        el.classList.add('in');
-        revealObs.unobserve(el);
-        setTimeout(() => el.classList.remove('reveal'), 1100);
-      });
-    }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' })
-    : null;
-  function observeReveals(root = document) {
-    $$('.reveal', root).forEach(el => { if (revealObs) revealObs.observe(el); else el.classList.add('in'); });
+  // Sliding highlight under the nav link you point at (falls back to the active section)
+  const navBox = $('#nav-links'), navInd = $('.nav-ind', navBox);
+  function moveNavInd(a) {
+    if (!a) { navInd.style.opacity = '0'; return; }
+    navInd.style.opacity = '1';
+    navInd.style.width = `${a.offsetWidth}px`;
+    navInd.style.transform = `translateX(${a.offsetLeft}px)`;
   }
+  const activeNav = () => $('a.active', navBox);
+  navBox.addEventListener('pointerover', e => { const a = e.target.closest('a'); if (a) moveNavInd(a); });
+  navBox.addEventListener('pointerleave', () => moveNavInd(activeNav()));
+  navBox.addEventListener('focusin', e => { const a = e.target.closest('a'); if (a) moveNavInd(a); });
+  navBox.addEventListener('focusout', () => moveNavInd(activeNav()));
+  window.addEventListener('scroll', () => { if (!navBox.matches(':hover')) requestAnimationFrame(() => moveNavInd(activeNav())); }, { passive: true });
 
+  // Pointer-follow light on config cards
   document.addEventListener('pointermove', e => {
     const el = e.target.closest && e.target.closest('.glow');
     if (!el) return;
@@ -1085,13 +1069,18 @@
   }, { passive: true });
 
   /* ---------- Start ---------- */
+  rebuildLists();
+  if (lists.streams.length) pending.streams = false;
+  if (lists.videos.length) pending.videos = false;
+  if (lists.clips.length) pending.clips = false;
   renderGrid('streams');
   renderGrid('videos');
-  observeReveals(document);
+  renderClips();
+  renderStatus();
+  requestAnimationFrame(() => document.documentElement.classList.add('ready'));
   loadKickVods();
   refreshFeed();
   setInterval(() => { if (!document.hidden) refreshFeed(); }, 15 * 60e3);
-  renderStatus();
   refreshLive();
   let lastCheck = Date.now();
   setInterval(() => { if (!document.hidden) { lastCheck = Date.now(); refreshLive(); } }, 120000);

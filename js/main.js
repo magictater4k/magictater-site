@@ -89,6 +89,21 @@
     if (days < 30) return days === 1 ? 'Yesterday' : `${days} days ago`;
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
   };
+  const fmtDay = iso => {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+  };
+  // Compact age for the corner chip: "45m ago", "9h ago", "3d ago", then the date
+  const fmtAgoShort = iso => {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const mins = Math.max(0, Math.round((Date.now() - d) / 60e3));
+    if (mins < 60) return mins <= 1 ? 'Just now' : `${mins}m ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    const days = Math.round(hrs / 24);
+    return days < 7 ? `${days}d ago` : fmtDay(iso);
+  };
 
   /* =============================================================
      Thumbnails: best available size, skeleton until it has loaded
@@ -187,10 +202,10 @@
   }
 
   const isLiveItem = it => it.platform === 'youtube' && live.youtube.live && live.youtube.id === it.id;
-  const metaHTML = (it, p) => `<span class="meta">
-      <span class="pf" style="--c:${esc(p.color)}" title="${esc(p.label)}">${icon(p.icon)}</span>
+  const metaHTML = (it, p, absolute = false) => `<span class="meta">
+      <span class="pf" style="--c:${esc(p.color)}" title="${esc(p.label)}">${icon(p.icon)}${absolute ? `<span class="pf-label">${esc(p.label)} replay</span>` : ''}</span>
       ${it.views !== null && it.views !== undefined ? `<span>${esc(fmtViews(it.views))}</span>` : ''}
-      ${it.published ? `<time datetime="${esc(it.published)}" title="${esc(fmtDate(it.published))}">${esc(fmtAgo(it.published))}</time>` : ''}
+      ${it.published ? `<time datetime="${esc(it.published)}" title="${esc(fmtDate(it.published))}">${esc(absolute ? fmtDay(it.published) : fmtAgo(it.published))}</time>` : ''}
     </span>`;
 
   function card(it, i, list) {
@@ -198,13 +213,17 @@
     const liveNow = isLiveItem(it);
     const fresh = !liveNow && it.published && Date.now() - new Date(it.published) < 36 * 3600e3;
     const dur = liveNow ? '' : durOf(it);
+    // Replays get a date chip top-right (over the LIVE sticker some stream thumbnails have
+    // drawn in); the red Live badge only ever appears for the stream that is on right now.
+    const replay = list === 'streams' && !liveNow;
     const badges = `${liveNow ? '<span class="badge badge-live"><span class="dot"></span>Live</span>' : fresh ? '<span class="badge badge-new">New</span>' : ''}
+      ${replay && it.published ? `<span class="badge badge-corner" title="${esc(fmtDate(it.published))}">${esc(fmtAgoShort(it.published))}</span>` : ''}
       ${dur ? `<span class="badge badge-dur">${esc(dur)}</span>` : ''}
       <span class="play-cue">${icon('play')}<span>Play</span></span>`;
     return `<li>
       <button class="vcard" type="button" data-list="${list}" data-i="${i}" aria-label="Play ${esc(it.title)}">
         ${thumbHTML(it, { extra: badges })}
-        <span class="vcard-body"><b>${esc(it.title)}</b>${metaHTML(it, p)}</span>
+        <span class="vcard-body"><b>${esc(it.title)}</b>${metaHTML(it, p, replay)}</span>
       </button>
     </li>`;
   }
@@ -437,7 +456,7 @@
         if (durOf(latest)) meta.push(`<span>${esc(durOf(latest))} long</span>`);
         meta.push(`<span class="pf" style="--c:${esc(p.color)}">${icon(p.icon)} ${esc(p.label)}</span>`);
         thumbItem = latest;
-        thumbBadge = '<span class="badge badge-replay">Replay</span>';
+        thumbBadge = '<span class="badge badge-corner">Replay</span>';
         actions = `<button class="btn btn-primary" type="button" data-play-latest>${icon('play')} Watch replay</button>
           <a class="btn btn-ghost" href="#streams">All replays</a>`;
         thumbBtn.setAttribute('aria-label', `Play the latest stream: ${latest.title}`);
@@ -516,11 +535,11 @@
   }
 
   async function refreshLive() {
-    const [yt, kk] = API
-      ? await Promise.allSettled([API.checkYouTube(YT.channelId), API.checkKick(KK.slug)])
-      : [{ status: 'rejected' }, { status: 'rejected' }];
-    live.youtube = yt.status === 'fulfilled' ? yt.value : { live: false, failed: true };
-    live.kick = kk.status === 'fulfilled' ? kk.value : { live: false, failed: true };
+    let res = null;
+    try { res = API ? await API.checkLive({ channelId: YT.channelId, slug: KK.slug, seed: FEED.live }) : null; } catch (e) { /* offline */ }
+    live.youtube = (res && res.youtube) || { live: false, unknown: true };
+    live.kick = (res && res.kick) || { live: false, unknown: true };
+    // #live in the URL is a manual preview of the live look; real status is detected on its own
     if (demoLive) {
       const s = lists.streams[0] || {};
       live.youtube = { live: true, id: s.id || null, title: 'Preview of the live look (#live)', thumb: s.id ? `https://i.ytimg.com/vi/${s.id}/hqdefault.jpg` : '' };
@@ -1083,7 +1102,7 @@
   setInterval(() => { if (!document.hidden) refreshFeed(); }, 15 * 60e3);
   refreshLive();
   let lastCheck = Date.now();
-  setInterval(() => { if (!document.hidden) { lastCheck = Date.now(); refreshLive(); } }, 120000);
+  setInterval(() => { if (!document.hidden) { lastCheck = Date.now(); refreshLive(); } }, 90000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && Date.now() - lastCheck > 60000) { lastCheck = Date.now(); refreshLive(); }
   });

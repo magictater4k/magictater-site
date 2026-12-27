@@ -103,7 +103,7 @@
 
   <!-- ================= Hero ================= -->
   <section class="hero" id="home" data-spy="home">
-    <div class="wrap">
+    <div class="wrap hero-grid">
       <div class="hero-id">
         <img class="hero-emblem" src="assets/logo.png" alt="" width="640" height="534">
         <div class="hero-text">
@@ -113,18 +113,20 @@
         </div>
       </div>
 
-      <!-- Live / offline banner: filled in by main.js -->
-      <article class="onair" id="onair" data-state="checking" aria-live="polite">
-        <button class="onair-thumb" id="onair-thumb" type="button" aria-label="Play the latest stream">
-          <span class="thumb is-loading"><span class="thumb-fallback"><svg class="ic" aria-hidden="true"><use href="#i-play"></use></svg></span></span>
-        </button>
-        <div class="onair-body">
-          <p class="onair-state"><span class="dot"></span><span id="onair-label">Checking live status</span></p>
-          <h2 class="onair-title" id="onair-title"><span class="skel-line"></span></h2>
-          <p class="onair-meta" id="onair-meta"></p>
-        </div>
-        <div class="onair-act" id="onair-act"></div>
-      </article>
+      <!-- Live / offline card: filled in by main.js -->
+      <div class="hero-live">
+        <article class="onair" id="onair" data-state="checking" aria-live="polite">
+          <button class="onair-thumb" id="onair-thumb" type="button" aria-label="Play the latest stream">
+            <span class="thumb is-loading"><span class="thumb-fallback"><svg class="ic" aria-hidden="true"><use href="#i-play"></use></svg></span></span>
+          </button>
+          <div class="onair-body">
+            <p class="onair-state"><span class="dot"></span><span id="onair-label">Checking live status</span></p>
+            <h2 class="onair-title" id="onair-title"><span class="skel-line"></span></h2>
+            <p class="onair-meta" id="onair-meta"></p>
+          </div>
+          <div class="onair-act" id="onair-act"></div>
+        </article>
+      </div>
     </div>
   </section>
 

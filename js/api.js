@@ -17,7 +17,7 @@
        thumb:     image URL (YouTube thumbnails are upgraded to
                   higher resolutions automatically by main.js)
      }
-   Live checks return { live: false } or
+   Live checks (checkLive) return, per platform, { live: false } or
      { live: true, title, id?, viewers?, game?, thumb? }
    ============================================================= */
 (() => {
@@ -105,18 +105,38 @@
     };
   }
 
-  /* oEmbed resolves /channel/<id>/live only while a stream is on; it answers 404 otherwise. */
-  async function checkYouTube(channelId) {
-    const liveUrl = `https://www.youtube.com/channel/${channelId}/live`;
-    const r = await fetchWithTimeout(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(liveUrl)}`);
-    if ([400, 401, 403, 404].includes(r.status)) return { live: false };
-    if (!r.ok) throw new Error(`YouTube ${r.status}`);
-    const j = await r.json();
-    const m = String(j.html || '').match(/embed\/([\w-]{11})/);
-    return m
-      ? { live: true, id: m[1], title: String(j.title || 'Live on YouTube'), thumb: `https://i.ytimg.com/vi/${m[1]}/hqdefault_live.jpg` }
-      : { live: false };
+  /* Live status for both platforms, best source first:
+       1. /api/live: the Vercel function in api/live.js. It reads YouTube's /live page on the
+          server (browsers can't) and is cached 60 s by Vercel, so it is quick and cheap.
+       2. Kick's public API, straight from the browser (Kick allows that; it blocks servers).
+       3. The status data/feed.js was built with (GitHub Action every 30 min, or start-local.bat),
+          only if it is less than 35 minutes old. Used when the page isn't on Vercel.
+     Returns { youtube, kick }; each is { live: false } or { live: true, title, ... },
+     plus `source` ("server" | "kick" | "feed") and `unknown: true` when nothing answered. */
+  const SEED_MAX_AGE = 35 * 60e3;
+  async function checkLive({ channelId, slug, seed } = {}) {
+    let server = null;
+    if (/^https?:$/.test(location.protocol)) {
+      try {
+        const r = await fetchWithTimeout('/api/live', 6000);
+        if (r.ok && /json/.test(r.headers.get('content-type') || '')) server = await r.json();
+      } catch (e) { /* not on Vercel, or the function is down */ }
+    }
+    const fromServer = k => (server && server[k] && typeof server[k].live === 'boolean' ? { ...server[k], source: 'server' } : null);
+    const fresh = seed && seed.checkedAt && Date.now() - new Date(seed.checkedAt) < SEED_MAX_AGE ? seed : null;
+    const fromSeed = k => (fresh && fresh[k] && typeof fresh[k].live === 'boolean' ? { ...fresh[k], source: 'feed' } : null);
+
+    let youtube = fromServer('youtube') || fromSeed('youtube');
+    let kick = fromServer('kick');
+    if (!kick && slug) {
+      try { kick = { ...(await checkKick(slug)), source: 'kick' }; } catch (e) { kick = fromSeed('kick'); }
+    }
+    if (youtube && youtube.live && youtube.id && !youtube.thumb) youtube.thumb = `https://i.ytimg.com/vi/${youtube.id}/hqdefault_live.jpg`;
+    return {
+      youtube: youtube || { live: false, unknown: true },
+      kick: kick || { live: false, unknown: true },
+    };
   }
 
-  window.MT_API = { fetchWithTimeout, youtubeList, kickVods, checkKick, checkYouTube, store };
+  window.MT_API = { fetchWithTimeout, youtubeList, kickVods, checkKick, checkLive, store };
 })();

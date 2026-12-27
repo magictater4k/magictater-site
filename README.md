@@ -17,6 +17,7 @@ or host the site (see Deploy).
 ```
 magictater site/
 ├── index.html            Page markup + inline SVG icons
+├── api/live.js           Vercel function: is a stream on right now? (GET /api/live)
 ├── start-local.bat       Updates the feed, then opens http://localhost:8000
 ├── css/style.css         All styles (palette + fonts are CSS variables at the top)
 ├── js/
@@ -50,10 +51,19 @@ The card rows update by themselves:
   each time `start-local.bat` runs, and every 30 minutes on GitHub thanks to the
   included workflow. If rss2json is down, the cards from `data/feed.js` are shown.
 
-**Live:** every 2 minutes the page checks Kick and YouTube. The status card in the hero
-shows "Offline" with the latest replay, or, while a stream is on, a pulsing Live badge,
-the stream title, viewers (Kick) and a Watch live button; a "Live now" player appears
-under the hero and the nav button turns into Live. Add `#live` to the URL to preview it.
+**Live:** every 90 seconds the page checks whether MagicTater is live, on its own (no
+`#live` needed). While a stream is on, the status card in the hero shows a pulsing Live
+badge, the stream title, viewers and a Watch live button; a "Live now" player appears under
+the hero and the nav button turns into Live. When it ends, everything switches back.
+
+Where the status comes from, best first:
+1. `api/live.js`, a Vercel function: it reads YouTube's `/live` page on the server (browsers
+   can't) and is cached for 60 s, so YouTube sees at most one request a minute.
+2. Kick's public API, read straight from the browser.
+3. The `live` status in `data/feed.js` (written by `tools/update-feed.py`), if it is less
+   than 35 minutes old, e.g. when the site runs locally with `start-local.bat`.
+
+Add `#live` to the URL only to preview the live look while offline.
 
 All network calls live in `js/api.js` (`MT_API`). Every function returns the same item
 shape `{ platform, id, title, published, views, duration, url, thumb }`, so moving to the

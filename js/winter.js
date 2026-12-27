@@ -35,7 +35,7 @@
     const mets = chars.map(ch => ctx.measureText(ch));
     const asc = Math.ceil(Math.max(...mets.map(m => m.actualBoundingBoxAscent || FS * 0.72)));
     const desc = Math.ceil(Math.max(0, ...mets.map(m => m.actualBoundingBoxDescent || 0)));
-    const padX = 30, padTop = Math.round(FS * 0.74), padBot = 40;
+    const padX = 14, padTop = Math.round(FS * 0.74), padBot = 40;
     const W = Math.ceil(textW + padX * 2), H = Math.ceil(padTop + asc + desc + padBot);
     const y0 = padTop + asc; // baseline
 
@@ -133,7 +133,7 @@
       <svg class="ice-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true" focusable="false">
         <defs>
           <linearGradient id="iceFill" gradientUnits="userSpaceOnUse" x1="0" y1="${capY}" x2="0" y2="${y0 + desc}">
-            <stop offset="0" stop-color="#ffffff"/><stop offset=".2" stop-color="#e3f8ff"/><stop offset=".5" stop-color="#8fdcff"/><stop offset=".8" stop-color="#3fa6ef"/><stop offset="1" stop-color="#2a74d4"/>
+            <stop offset="0" stop-color="#ffffff"/><stop offset=".18" stop-color="#eefbff"/><stop offset=".46" stop-color="#9fe2ff"/><stop offset=".74" stop-color="#3d9ff0"/><stop offset="1" stop-color="#1f5cc2"/>
           </linearGradient>
           <linearGradient id="iceShine" x1="0" y1="0" x2="1" y2="1">
             <stop offset=".38" stop-color="#fff" stop-opacity="0"/><stop offset=".47" stop-color="#fff" stop-opacity=".55"/><stop offset=".53" stop-color="#fff" stop-opacity="0"/>
@@ -153,6 +153,7 @@
           </filter>
           <clipPath id="iceClip">${txt}</clipPath>
         </defs>
+        <g class="rim" fill="none" stroke="#8fd8ff" stroke-opacity=".28" stroke-width="12" stroke-linejoin="round">${txt}</g>
         <g class="icicles" fill="url(#icicle)">${icicles}</g>
         <g class="depth" fill="#0d3966" stroke="#0d3966" stroke-width="6" stroke-linejoin="round" transform="translate(0 7)">${txt}</g>
         <g fill="none" stroke="#04182e" stroke-width="7" stroke-linejoin="round">${txt}</g>
@@ -161,7 +162,7 @@
           <rect width="${W}" height="${H}" fill="#fff" filter="url(#frost)" opacity=".3"/>
           <rect class="shine" width="${W}" height="${H}" fill="url(#iceShine)"/>
         </g>
-        <g fill="none" stroke="#e8fbff" stroke-width="1.4" stroke-opacity=".55">${txt}</g>
+        <g fill="none" stroke="#f2fdff" stroke-width="1.6" stroke-opacity=".7">${txt}</g>
         <g class="caps" fill="#fbfeff" filter="url(#snowShade)">${snow}</g>
         ${hat}
         <g class="sparks" fill="#fff">${spark}</g>

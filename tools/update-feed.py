@@ -6,7 +6,7 @@ Refresh data/feed.js with MagicTater's newest streams and videos.
 
 No packages to install (standard library only). start-local.bat runs it
 before the local server starts, and .github/workflows/update-feed.yml runs it
-on a schedule when the site is hosted on GitHub Pages.
+on a schedule (every 30 min) on GitHub.
 
 Sources
   YouTube  public RSS of the channel's auto playlists
@@ -15,6 +15,8 @@ Sources
            same feed is read through rss2json.com instead.
            Durations come from each video's watch page.
   Kick     public channel API (past broadcasts), when Kick lets us in.
+  Live     whether a stream is on right now (YouTube /live page, Kick API),
+           written as "live" for the page to fall back on.
 
 Nothing is ever lost on a bad run: a list that can't be fetched keeps its
 previous contents, and views/durations YouTube didn't return this time are
@@ -137,6 +139,58 @@ def kick_vods():
     return items
 
 
+def yt_live():
+    """What youtube.com/channel/<id>/live shows: the stream that is on now, if any."""
+    html = get(f"https://www.youtube.com/channel/{CHANNEL_ID}/live", "text/html")
+    m = re.search(r'"videoDetails":\{"videoId":"([\w-]{11})","title":"((?:[^"\\]|\\.)*)"', html)
+    if not m:
+        if "ytInitialData" not in html and "canonical" not in html:
+            raise RuntimeError("page not readable")
+        return {"live": False}
+    details = html[m.start():m.start() + 6000]
+    if '"isLive":true' not in details or '"isUpcoming":true' in details:
+        return {"live": False}   # an upcoming stream, or an old one
+    try:
+        title = json.loads(f'"{m.group(2)}"')
+    except ValueError:
+        title = m.group(2)
+    views = re.search(r'"originalViewCount":"(\d+)"', html)
+    return {"live": True, "id": m.group(1), "title": title, "viewers": int(views.group(1)) if views else None}
+
+
+def kick_live():
+    data = json.loads(get(f"https://kick.com/api/v2/channels/{KICK_SLUG}", "application/json"))
+    ls = (data or {}).get("livestream")
+    if not ls or ls.get("is_live") is False:
+        return {"live": False}
+    cats = ls.get("categories") or []
+    thumb = ls.get("thumbnail")
+    if isinstance(thumb, dict):
+        thumb = thumb.get("src") or thumb.get("url")
+    return {
+        "live": True,
+        "title": (ls.get("session_title") or "Live on Kick").strip(),
+        "viewers": ls.get("viewer_count") or 0,
+        "game": (cats[0].get("name") or "") if cats else "",
+        "thumb": thumb if isinstance(thumb, str) else "",
+    }
+
+
+def check_live():
+    """Live status at the time of this run. The page checks again on its own (api/live.js
+    and Kick's API); this is the fallback for when that isn't available."""
+    out = {"checkedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    for key, fn in (("youtube", yt_live), ("kick", kick_live)):
+        try:
+            out[key] = fn()
+        except Exception as exc:
+            out[key] = {"error": exc.__class__.__name__}
+            print(f"  live {key}: unknown ({exc.__class__.__name__})")
+            continue
+        print(f"  live {key}: {'LIVE ' + out[key].get('title', '') if out[key]['live'] else 'offline'}")
+    return out
+
+
 def load_previous():
     """The current data/feed.js as a dict (empty lists when there is none)."""
     try:
@@ -158,6 +212,12 @@ def carry_over(fresh, old):
 
 
 def main():
+    # Titles can hold emoji / Cyrillic; don't let a Windows console code page crash the run
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     prev = load_previous()
     feed = {"updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "streams": [], "videos": [], "clips": []}
     got_any = False
@@ -189,6 +249,7 @@ def main():
     if not got_any:
         print("Nothing fetched (offline?). Keeping the old data/feed.js.")
         return 1
+    feed["live"] = check_live()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(feed, ensure_ascii=False, indent=2)
     OUT.write_text(
